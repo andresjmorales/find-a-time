@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { EVENT_RETENTION_DAYS } from "@/lib/eventTime";
 
 const REPO_URL = "https://github.com/andresjmorales/find-a-time";
-const AUTHOR_URL = "https://github.com/andresjmorales";
+const AUTHOR_URL = "https://andresmorales.xyz";
 
 function GitHubMark({ className }: { className?: string }) {
   return (
