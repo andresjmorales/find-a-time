@@ -1,14 +1,65 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams, useRouter, usePathname } from "next/navigation";
 import AvailabilityGrid from "@/components/AvailabilityGrid";
-import { EventWithAvailability } from "@/lib/types";
-import { getTimezoneOptions, getTimezoneShortName, formatSlotLabelInTimezone, formatSlotTimeWithAbbrev } from "@/lib/timezones";
+import { Availability, EventWithAvailability } from "@/lib/types";
+import { getTimezoneOptions, getTimezoneShortName, formatSlotRangeLabel } from "@/lib/timezones";
 import { availabilityColors, getUnavailableTextUnselectedHex } from "@/lib/availabilityColors";
 import { getSlotScoreValue, DEFAULT_IF_NEEDED_WEIGHT } from "@/lib/scoring";
-import { isEventExpired, shouldHideResults } from "@/lib/eventTime";
+import {
+  formatHourLabel,
+  isEventExpired,
+  sameParticipant,
+  shouldHideResults,
+} from "@/lib/eventTime";
+
+/** Remembers which name this browser responded with, so returning visitors can edit. */
+function myNameStorageKey(eventId: string): string {
+  return `find-a-time:my-name:${eventId}`;
+}
+
+function readMyName(eventId: string): string | null {
+  try {
+    return window.localStorage.getItem(myNameStorageKey(eventId));
+  } catch {
+    return null;
+  }
+}
+
+function writeMyName(eventId: string, name: string) {
+  try {
+    window.localStorage.setItem(myNameStorageKey(eventId), name);
+  } catch {
+    // Private mode / storage disabled: editing later just won't be pre-filled.
+  }
+}
+
+function subscribeNoop(): () => void {
+  return () => {};
+}
+
+function canNativeShare(): boolean {
+  return typeof navigator !== "undefined" && typeof navigator.share === "function";
+}
+
+function formatExpirationDate(expiresAt: string): string {
+  if (expiresAt.includes("T")) {
+    return new Date(expiresAt).toLocaleString(undefined, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+  return new Date(`${expiresAt}T12:00:00`).toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
 
 function getDefaultTimezone(): string {
   if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
@@ -21,105 +72,108 @@ function slotKey(date: string, hour: number, half: number): string {
   return `${date}T${String(hour).padStart(2, "0")}:${half === 0 ? "00" : "30"}`;
 }
 
-function parseSlot(slot: string): { date: string; hour: number; minute: number } {
-  const [date, time] = slot.split("T");
-  const [hourStr, minuteStr] = time.split(":");
-  return {
-    date,
-    hour: Number(hourStr),
-    minute: Number(minuteStr),
-  };
-}
-
-function formatSlotLabel(
-  slot: string,
-  eventTimezone?: string,
-  viewerTimezone?: string
-): string {
-  const { date, hour, minute } = parseSlot(slot);
-  if (eventTimezone && viewerTimezone) {
-    return formatSlotLabelInTimezone(slot, eventTimezone, viewerTimezone);
-  }
-  const dateObj = new Date(date + "T12:00:00");
-  const dateLabel = dateObj.toLocaleDateString("default", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
-  const ampm = hour >= 12 ? "PM" : "AM";
-  let displayHour = hour % 12;
-  if (displayHour === 0) displayHour = 12;
-  const minuteStr = minute === 0 ? "00" : "30";
-  return `${dateLabel} @ ${displayHour}:${minuteStr} ${ampm}`;
-}
-
-function computeTopSlots(
-  event: EventWithAvailability,
-  viewerTimezone?: string
-): {
+interface TopSlot {
   slot: string;
   label: string;
   score: number;
   availableCount: number;
   great: number;
   totalParticipants: number;
-}[] {
+}
+
+/**
+ * Rank meeting times. Consecutive half-hours on the same day where exactly the
+ * same people are available (with the same Great / If needed marks) are merged
+ * into one range, so recommendations read "9 AM – 11 AM" rather than listing
+ * 9:00, 9:30 and 10:00 separately.
+ */
+function computeTopSlots(
+  event: EventWithAvailability,
+  viewerTimezone?: string
+): TopSlot[] {
   if (!event.availability.length) return [];
 
   const { dates, startHour, endHour, disableIfNeeded, ifNeededWeight } = event;
   const totalParticipants = event.availability.length;
   const weight = disableIfNeeded ? 0 : (ifNeededWeight ?? DEFAULT_IF_NEEDED_WEIGHT);
+  const people = event.availability.map((a) => ({
+    great: new Set(a.slots),
+    ifNeeded: new Set(a.slotsIfNeeded ?? []),
+  }));
 
-  const scored: {
-    slot: string;
+  type Range = {
+    first: string;
+    last: string;
+    length: number;
+    signature: string;
     score: number;
     availableCount: number;
     great: number;
-  }[] = [];
+  };
+  const ranges: Range[] = [];
 
   for (const date of dates) {
+    let current: Range | null = null;
     for (let hour = startHour; hour < endHour; hour++) {
       for (const half of [0, 1] as const) {
         const slot = slotKey(date, hour, half);
         let great = 0;
         let ifNeeded = 0;
-
-        for (const a of event.availability) {
-          if (a.slots.includes(slot)) great++;
-          else if (a.slotsIfNeeded?.includes(slot)) ifNeeded++;
-        }
-
+        let signature = "";
+        people.forEach((p, i) => {
+          if (p.great.has(slot)) {
+            great++;
+            signature += `g${i},`;
+          } else if (p.ifNeeded.has(slot)) {
+            ifNeeded++;
+            signature += `n${i},`;
+          }
+        });
         const availableCount = great + ifNeeded;
-        if (availableCount === 0) continue;
-
-        const score = getSlotScoreValue(great, ifNeeded, weight);
-        scored.push({ slot, score, availableCount, great });
+        if (availableCount === 0) {
+          current = null;
+          continue;
+        }
+        if (current && current.signature === signature) {
+          current.last = slot;
+          current.length++;
+          continue;
+        }
+        current = {
+          first: slot,
+          last: slot,
+          length: 1,
+          signature,
+          score: getSlotScoreValue(great, ifNeeded, weight),
+          availableCount,
+          great,
+        };
+        ranges.push(current);
       }
     }
   }
 
-  if (!scored.length) return [];
-
-  // Sort: by score (desc), then by total available people (desc), then great count (desc), then slot
-  scored.sort((a, b) => {
+  // Sort: by score, then total people available, then Great count, then longer
+  // windows, then earliest.
+  ranges.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     if (b.availableCount !== a.availableCount) return b.availableCount - a.availableCount;
     if (b.great !== a.great) return b.great - a.great;
-    return a.slot.localeCompare(b.slot);
+    if (b.length !== a.length) return b.length - a.length;
+    return a.first.localeCompare(b.first);
   });
 
-  const top = scored.slice(0, 3);
   const eventTz = event.eventTimezone;
-  const useViewerTz = eventTz && viewerTimezone && eventTz !== viewerTimezone;
+  const useViewerTz = !!eventTz && !!viewerTimezone && eventTz !== viewerTimezone;
 
-  return top.map((s) => ({
-    slot: s.slot,
+  return ranges.slice(0, 3).map((r) => ({
+    slot: r.first,
     label: useViewerTz
-      ? `${formatSlotLabelInTimezone(s.slot, eventTz, viewerTimezone)} ${getTimezoneShortName(viewerTimezone)} (${formatSlotTimeWithAbbrev(s.slot, eventTz, eventTz)})`
-      : formatSlotLabel(s.slot),
-    score: s.score,
-    availableCount: s.availableCount,
-    great: s.great,
+      ? `${formatSlotRangeLabel(r.first, r.last, eventTz, viewerTimezone)} ${getTimezoneShortName(viewerTimezone!)} (${formatSlotRangeLabel(r.first, r.last, eventTz, eventTz).split(" @ ")[1]} ${getTimezoneShortName(eventTz!)})`
+      : formatSlotRangeLabel(r.first, r.last, eventTz, eventTz),
+    score: r.score,
+    availableCount: r.availableCount,
+    great: r.great,
     totalParticipants,
   }));
 }
@@ -143,6 +197,15 @@ export default function EventPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const shareInputRef = useRef<HTMLInputElement>(null);
+  const nativeShare = useSyncExternalStore(subscribeNoop, canNativeShare, () => false);
+  /** Name of an existing response the user chose to edit/replace (sent as replaceExisting). */
+  const [replacingName, setReplacingName] = useState<string | null>(null);
+  /** Set when the server refused because the name is taken and we couldn't warn ahead of time. */
+  const [nameConflict, setNameConflict] = useState<string | null>(null);
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const prefillDoneRef = useRef(false);
 
   const [tab, setTab] = useState<"respond" | "results">("respond");
   const [filterByParticipant, setFilterByParticipant] = useState<string | null>(null);
@@ -160,9 +223,9 @@ export default function EventPage() {
     return opts;
   }, [timezone]);
 
-  const fetchEvent = useCallback(async () => {
+  const fetchEvent = useCallback(async (opts?: { silent?: boolean }) => {
     try {
-      const res = await fetch(`/api/events/${id}`);
+      const res = await fetch(`/api/events/${id}`, { cache: "no-store" });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         if (res.status === 503) {
@@ -176,7 +239,10 @@ export default function EventPage() {
       const data = await res.json();
       setEvent(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Event not found");
+      // Background refreshes keep showing what we already have.
+      if (!opts?.silent) {
+        setError(err instanceof Error ? err.message : "Event not found");
+      }
     } finally {
       setLoading(false);
     }
@@ -185,6 +251,52 @@ export default function EventPage() {
   useEffect(() => {
     fetchEvent();
   }, [fetchEvent]);
+
+  // Keep results fresh: refetch when the tab regains focus, and every 30s while
+  // the results tab is open and visible.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") fetchEvent({ silent: true });
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    const interval =
+      tab === "results"
+        ? window.setInterval(() => {
+            if (document.visibilityState === "visible") fetchEvent({ silent: true });
+          }, 30_000)
+        : undefined;
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      if (interval !== undefined) window.clearInterval(interval);
+    };
+  }, [fetchEvent, tab]);
+
+  const loadResponse = useCallback((a: Availability) => {
+    setParticipantName(a.participantName);
+    setSlotsGreat(a.slots);
+    setSlotsIfNeeded(a.slotsIfNeeded ?? []);
+    setOtherAvailabilityNote(a.otherAvailabilityNote ?? "");
+    setReplacingName(a.participantName);
+    setNameConflict(null);
+  }, []);
+
+  // Returning visitor: pre-fill the response this browser submitted before.
+  useEffect(() => {
+    if (!event || prefillDoneRef.current) return;
+    prefillDoneRef.current = true;
+    const myName = readMyName(event.id);
+    if (!myName) return;
+    const mine = event.availability.find((a) =>
+      sameParticipant(a.participantName, myName)
+    );
+    if (mine) loadResponse(mine);
+    else if (event.resultsHidden) {
+      // Results are withheld, so we can't show the old answers, but we know
+      // this browser owns that name and may replace it.
+      setParticipantName(myName);
+      setReplacingName(myName);
+    }
+  }, [event, loadResponse]);
 
   // Default timezone: if creator just came from event creation with ?tz=, use that so they don't have to pick twice.
   // Otherwise use browser timezone. Strip ?tz= from URL after reading so the share link is clean (new tab = browser TZ).
@@ -217,55 +329,105 @@ export default function EventPage() {
     [event, timezone]
   );
 
-  async function handleSubmit() {
-    if (!participantName.trim()) {
+  const trimmedName = participantName.trim();
+  const existingMatch = useMemo(
+    () =>
+      trimmedName && event
+        ? event.availability.find((a) => sameParticipant(a.participantName, trimmedName))
+        : undefined,
+    [event, trimmedName]
+  );
+  const isReplacingOwn =
+    !!replacingName && !!trimmedName && sameParticipant(replacingName, trimmedName);
+
+  async function handleSubmit(forceReplace = false) {
+    if (!trimmedName) {
       setError("Please enter your name");
+      return;
+    }
+    const nothingMarked =
+      slotsGreat.length === 0 &&
+      slotsIfNeeded.length === 0 &&
+      !otherAvailabilityNote.trim();
+    if (nothingMarked && !confirmEmpty) {
+      setConfirmEmpty(true);
       return;
     }
 
     setSubmitting(true);
     setError("");
+    setNameConflict(null);
 
     try {
       const res = await fetch(`/api/events/${id}/availability`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          participantName: participantName.trim(),
+          participantName: trimmedName,
           timezone: timezone || undefined,
           slots: slotsGreat,
           slotsIfNeeded: slotsIfNeeded.length ? slotsIfNeeded : undefined,
           otherAvailabilityNote: otherAvailabilityNote.trim() || undefined,
+          // The user was shown "this will replace X's response" (or it's their own).
+          replaceExisting: forceReplace || isReplacingOwn || !!existingMatch,
         }),
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         if (res.status === 410) {
           setError("This survey has expired.");
-          fetchEvent();
+          fetchEvent({ silent: true });
           return;
         }
-        throw new Error((data.error as string) || "Failed to submit");
+        if (res.status === 409 && data.code === "name_taken") {
+          setNameConflict(trimmedName);
+          return;
+        }
+        setError(
+          (data.error as string) || "Failed to submit availability. Please try again."
+        );
+        return;
       }
 
-      const updated = await res.json();
-      setEvent(updated);
+      writeMyName(id, trimmedName);
+      setReplacingName(trimmedName);
+      setConfirmEmpty(false);
+      setEvent(data as EventWithAvailability);
       setSubmitted(true);
       setTab("results");
     } catch {
-      setError("Failed to submit availability. Please try again.");
+      setError("Couldn't reach the server. Check your connection and try again.");
     } finally {
       setSubmitting(false);
     }
   }
 
-  function copyLink() {
+  const shareUrl =
+    typeof window !== "undefined" ? `${window.location.origin}/event/${id}` : `/event/${id}`;
+
+  async function copyLink() {
     // Share a clean event URL (no leftover query params like ?tz=).
-    const url = `${window.location.origin}${pathname}`;
-    navigator.clipboard.writeText(url);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopyFailed(false);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard API unavailable (http, some in-app browsers): select the
+      // link so the user can copy it manually.
+      setCopyFailed(true);
+      shareInputRef.current?.focus();
+      shareInputRef.current?.select();
+    }
+  }
+
+  async function shareLink() {
+    try {
+      await navigator.share({ title: event?.name, url: shareUrl });
+    } catch {
+      // User cancelled or share failed; nothing to do.
+    }
   }
 
   if (loading) {
@@ -288,7 +450,8 @@ export default function EventPage() {
   if (!event) return null;
 
   const isExpired = isEventExpired(event);
-  const hideResults = shouldHideResults(event);
+  const hideResults = event.resultsHidden || shouldHideResults(event);
+  const responseCount = event.responseCount ?? event.availability.length;
 
   return (
     <div className="max-w-4xl mx-auto">
@@ -296,29 +459,51 @@ export default function EventPage() {
         <h1 className="text-2xl font-bold text-slate-900 mb-1">{event.name}</h1>
         <p className="text-slate-500 text-sm">
           {event.dates.length} day{event.dates.length !== 1 ? "s" : ""} ·{" "}
-          {formatHour(event.startHour)} – {formatHour(event.endHour)}
+          {formatHourLabel(event.startHour)} – {formatHourLabel(event.endHour)}
           {event.eventTimezone && (
             <> · Created in <span className="font-medium text-slate-600">{getTimezoneShortName(event.eventTimezone)}</span></>
           )}
-          {event.availability.length > 0 && (
-            <> · {event.availability.length} response{event.availability.length !== 1 ? "s" : ""}</>
+          {responseCount > 0 && (
+            <> · {responseCount} response{responseCount !== 1 ? "s" : ""}</>
           )}
         </p>
       </div>
 
       {/* Share link — one tap copy */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 mb-6">
-        <div className="flex items-center gap-3 flex-wrap">
-          <p className="text-sm text-slate-600 flex-1 min-w-0">
-            Share this link so others can add their availability:
-          </p>
+        <p className="text-sm text-slate-600 mb-2">
+          Share this link so others can add their availability:
+        </p>
+        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+          <input
+            ref={shareInputRef}
+            type="text"
+            readOnly
+            value={shareUrl}
+            onFocus={(e) => e.currentTarget.select()}
+            aria-label="Event link"
+            className="flex-1 min-w-0 px-3 py-2.5 text-sm border border-slate-300 rounded-xl bg-slate-50 text-slate-700 outline-none focus:ring-2 focus:ring-violet-500"
+          />
           <button
             onClick={copyLink}
             className="px-4 py-2.5 text-sm font-medium bg-violet-600 text-white rounded-xl hover:bg-violet-700 transition-colors shrink-0"
           >
             {copied ? "Copied!" : "Copy link"}
           </button>
+          {nativeShare && (
+            <button
+              onClick={shareLink}
+              className="px-4 py-2.5 text-sm font-medium border border-violet-200 text-violet-700 rounded-xl hover:bg-violet-50 transition-colors shrink-0"
+            >
+              Share…
+            </button>
+          )}
         </div>
+        {copyFailed && (
+          <p className="text-xs text-slate-500 mt-2">
+            Couldn&apos;t copy automatically — the link is selected, so copy it from the box above.
+          </p>
+        )}
       </div>
 
       {isExpired && (
@@ -362,23 +547,65 @@ export default function EventPage() {
                 Availability submitted
               </h2>
               <p className="text-slate-500 mb-4">
-                Saved as <strong>{participantName}</strong>.
+                Saved as <strong>{participantName}</strong>. You can come back to this
+                link any time to update it.
               </p>
-              <button
-                onClick={() => {
-                  setSubmitted(false);
-                  setParticipantName("");
-                  setOtherAvailabilityNote("");
-                  setSlotsGreat([]);
-                  setSlotsIfNeeded([]);
-                }}
-                className="text-violet-600 hover:underline text-sm"
-              >
-                Submit as someone else
-              </button>
+              <div className="flex items-center justify-center gap-4">
+                <button
+                  onClick={() => setSubmitted(false)}
+                  className="text-violet-600 hover:underline text-sm font-medium"
+                >
+                  Edit my response
+                </button>
+                <span className="text-slate-300" aria-hidden>
+                  |
+                </span>
+                <button
+                  onClick={() => {
+                    setSubmitted(false);
+                    setParticipantName("");
+                    setOtherAvailabilityNote("");
+                    setSlotsGreat([]);
+                    setSlotsIfNeeded([]);
+                    setReplacingName(null);
+                    setNameConflict(null);
+                  }}
+                  className="text-violet-600 hover:underline text-sm"
+                >
+                  Submit as someone else
+                </button>
+              </div>
             </div>
           ) : (
             <>
+              {isReplacingOwn && (
+                <p className="text-sm text-violet-800 mb-4 rounded-lg bg-violet-50 border border-violet-200 px-3 py-2">
+                  {event.resultsHidden ? (
+                    <>
+                      You already responded as <strong>{replacingName}</strong>. Submitting
+                      again will replace your previous answers.
+                    </>
+                  ) : (
+                    <>
+                      Editing your response as <strong>{replacingName}</strong> — make
+                      changes and submit to update it.
+                    </>
+                  )}{" "}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setParticipantName("");
+                      setOtherAvailabilityNote("");
+                      setSlotsGreat([]);
+                      setSlotsIfNeeded([]);
+                      setReplacingName(null);
+                    }}
+                    className="font-medium underline hover:text-violet-900"
+                  >
+                    Start a new response
+                  </button>
+                </p>
+              )}
               <div className="mb-4">
                 <label className="block text-sm font-medium text-slate-700 mb-2">
                   Your time zone
@@ -440,6 +667,7 @@ export default function EventPage() {
                 onSlotsChange={({ great, ifNeeded }) => {
                   setSlotsGreat(great);
                   setSlotsIfNeeded(ifNeeded);
+                  setConfirmEmpty(false);
                 }}
                 mode="input"
                 othersAvailability={
@@ -463,6 +691,7 @@ export default function EventPage() {
                   type="text"
                   value={otherAvailabilityNote}
                   onChange={(e) => setOtherAvailabilityNote(e.target.value)}
+                  maxLength={500}
                   placeholder="e.g. Friday 2–4pm my time, if that doesn't fit the grid"
                   className="w-full px-4 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-violet-500 focus:border-violet-500 outline-none text-slate-900"
                 />
@@ -473,26 +702,82 @@ export default function EventPage() {
               </div>
 
               <div className="mt-6 mb-4">
-                <label className="block text-sm font-medium text-slate-700 mb-2">
+                <label
+                  htmlFor="participant-name"
+                  className="block text-sm font-medium text-slate-700 mb-2"
+                >
                   Your name
                 </label>
                 <input
+                  id="participant-name"
                   type="text"
                   value={participantName}
-                  onChange={(e) => setParticipantName(e.target.value)}
+                  onChange={(e) => {
+                    setParticipantName(e.target.value);
+                    setNameConflict(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !submitting) handleSubmit();
+                  }}
+                  maxLength={80}
+                  autoComplete="name"
                   placeholder="Enter your name"
                   className="w-full max-w-xs px-4 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-violet-500 focus:border-violet-500 outline-none text-slate-900"
                 />
+                {existingMatch && !isReplacingOwn && (
+                  <p className="text-sm text-amber-800 mt-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 max-w-md">
+                    <strong>{existingMatch.participantName}</strong> has already responded.
+                    Submitting with this name will replace their response — use a different
+                    name if you&apos;re someone else.{" "}
+                    <button
+                      type="button"
+                      onClick={() => loadResponse(existingMatch)}
+                      className="font-medium underline hover:text-amber-900"
+                    >
+                      Load their answers to edit
+                    </button>
+                  </p>
+                )}
+                {nameConflict && sameParticipant(nameConflict, trimmedName) && (
+                  <p className="text-sm text-amber-800 mt-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 max-w-md">
+                    Someone named <strong>{nameConflict}</strong> has already responded. Use a
+                    different name, or{" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReplacingName(trimmedName);
+                        handleSubmit(true);
+                      }}
+                      className="font-medium underline hover:text-amber-900"
+                    >
+                      replace their response
+                    </button>
+                    .
+                  </p>
+                )}
               </div>
+
+              {confirmEmpty && (
+                <p className="text-sm text-amber-800 mt-4 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 max-w-md">
+                  You haven&apos;t marked any times, so you&apos;ll show as unavailable for all of
+                  them. Click or drag on the grid above, or submit anyway.
+                </p>
+              )}
 
               {error && <p className="text-red-500 text-sm mt-4">{error}</p>}
 
               <button
-                onClick={handleSubmit}
+                onClick={() => handleSubmit()}
                 disabled={submitting}
                 className="mt-6 px-6 py-3 bg-violet-600 text-white font-semibold rounded-xl hover:bg-violet-700 transition-colors disabled:opacity-50"
               >
-                {submitting ? "Submitting…" : "Submit availability"}
+                {submitting
+                  ? "Submitting…"
+                  : confirmEmpty
+                    ? "Submit anyway"
+                    : isReplacingOwn
+                      ? "Update my availability"
+                      : "Submit availability"}
               </button>
             </>
           )}
@@ -503,7 +788,24 @@ export default function EventPage() {
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
           {hideResults ? (
             <div className="text-center py-8 text-slate-500">
-              <p>Results are hidden until after the survey expires ({event.expiresAt}).</p>
+              <p>
+                Results are hidden until the survey closes
+                {event.expiresAt && (
+                  <>
+                    {" "}
+                    at the end of {formatExpirationDate(event.expiresAt)}
+                    {event.eventTimezone && !event.expiresAt.includes("T")
+                      ? ` (${getTimezoneShortName(event.eventTimezone)})`
+                      : ""}
+                  </>
+                )}
+                .
+              </p>
+              {responseCount > 0 && (
+                <p className="mt-2 text-sm">
+                  {responseCount} response{responseCount !== 1 ? "s" : ""} so far.
+                </p>
+              )}
             </div>
           ) : event.availability.length === 0 ? (
             <div className="text-center py-8 text-slate-500">
@@ -624,10 +926,3 @@ export default function EventPage() {
     </div>
   );
 }
-
-function formatHour(hour: number): string {
-  const ampm = hour >= 12 ? "PM" : "AM";
-  const h = hour === 0 ? 12 : hour > 12 ? hour - 12 : hour;
-  return `${h}:00 ${ampm}`;
-}
-

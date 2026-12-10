@@ -90,7 +90,9 @@ export default function DatePicker({
     <div className="w-full max-w-sm">
       <div className="flex items-center justify-between mb-4">
         <button
+          type="button"
           onClick={prevMonth}
+          aria-label="Previous month"
           className="p-2 hover:bg-gray-100 rounded-lg text-gray-600 transition-colors"
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -99,7 +101,9 @@ export default function DatePicker({
         </button>
         <h3 className="font-semibold text-gray-800">{monthName}</h3>
         <button
+          type="button"
           onClick={nextMonth}
+          aria-label="Next month"
           className="p-2 hover:bg-gray-100 rounded-lg text-gray-600 transition-colors"
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -128,6 +132,8 @@ export default function DatePicker({
           return (
             <button
               key={day}
+              type="button"
+              aria-pressed={isSelected}
               onClick={() => !isPast && toggleDate(dateStr)}
               disabled={isPast}
               className={`

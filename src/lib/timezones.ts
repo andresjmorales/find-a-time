@@ -180,3 +180,45 @@ export function getTimezoneOptions(currentTimezone?: string): TimezoneOption[] {
   }
   return base;
 }
+
+/**
+ * Label for a run of consecutive slots, e.g. "Mon, Dec 14 @ 9 AM – 10:30 AM".
+ * `firstSlot`/`lastSlot` are slot keys in eventTimezone; the range ends 30 min
+ * after lastSlot starts. Without an event timezone, times are shown as stored.
+ */
+export function formatSlotRangeLabel(
+  firstSlot: string,
+  lastSlot: string,
+  eventTimezone: string | undefined,
+  displayTimezone: string | undefined
+): string {
+  const srcTz = eventTimezone || "UTC";
+  const dstTz = eventTimezone ? displayTimezone || eventTimezone : "UTC";
+  const toUtc = (slot: string) => {
+    const [dateStr, timePart] = slot.split("T");
+    const [hourStr, minuteStr] = (timePart ?? "00:00").split(":");
+    const half = (parseInt(minuteStr, 10) || 0) >= 30 ? 1 : 0;
+    return getSlotUtcDate(dateStr, parseInt(hourStr, 10), half, srcTz);
+  };
+  const start = toUtc(firstSlot);
+  const end = new Date(toUtc(lastSlot).getTime() + 30 * 60 * 1000);
+  const dateFormatter = new Intl.DateTimeFormat("en", {
+    timeZone: dstTz,
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+  const formatTime = (d: Date) => {
+    const parts = new Intl.DateTimeFormat("en", {
+      timeZone: dstTz,
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+    const minute = get("minute");
+    const period = get("dayPeriod").toUpperCase();
+    return `${get("hour")}${minute === "00" ? "" : `:${minute}`} ${period}`;
+  };
+  return `${dateFormatter.format(start)} @ ${formatTime(start)} – ${formatTime(end)}`;
+}

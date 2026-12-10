@@ -4,7 +4,8 @@ import { Fragment, useState, useCallback, useRef, useEffect, useLayoutEffect, us
 import { createPortal } from "react-dom";
 import { availabilityColors, UNAVAILABLE_HEX, getUnavailableGridBg, getUnavailableTextUnselectedHex } from "@/lib/availabilityColors";
 import { getSlotScoreValue, DEFAULT_IF_NEEDED_WEIGHT } from "@/lib/scoring";
-import { formatSlotTimeInTimezone } from "@/lib/timezones";
+import { formatSlotTimeInTimezone, getSlotUtcDate } from "@/lib/timezones";
+import { addDays, dateInTimeZone, dayDiff } from "@/lib/eventTime";
 
 const TOOLTIP_MAX_WIDTH = 280;
 const TOOLTIP_MIN_WIDTH = 120;
@@ -70,6 +71,156 @@ function formatDateHeader(dateStr: string): string {
 
 function slotKey(date: string, hour: number, half: number): string {
   return `${date}T${String(hour).padStart(2, "0")}:${half === 0 ? "00" : "30"}`;
+}
+
+interface TimeAxis {
+  hours: number[];
+  /** True when row labels are converted to the viewer's timezone (half-hour labels). */
+  converted: boolean;
+  /** Column header text per event date (shifted to the viewer's date when the whole column moves). */
+  headers: string[];
+  /** Row label per `${hour}-${half}`. */
+  labels: Map<string, { text: string; dayOffset: number }>;
+  /** True if any row label is marked as falling on a different day than its column header. */
+  hasDayOffsets: boolean;
+}
+
+/**
+ * Row/column labels for the grid. Slots are stored in the event's timezone;
+ * when the viewer is elsewhere we relabel times in their zone. If every slot in
+ * a column lands on the same (different) day for the viewer, the column header
+ * moves with it; otherwise labels that spill into another day get a +1/−1 mark.
+ */
+function useTimeAxis(
+  dates: string[],
+  startHour: number,
+  endHour: number,
+  eventTz: string | undefined,
+  viewerTz: string | undefined
+): TimeAxis {
+  return useMemo(() => {
+    const hours: number[] = [];
+    for (let h = startHour; h < endHour; h++) hours.push(h);
+    const converted =
+      !!eventTz && !!viewerTz && eventTz !== viewerTz && dates.length > 0;
+    const labels = new Map<string, { text: string; dayOffset: number }>();
+
+    if (!converted) {
+      for (const h of hours) labels.set(`${h}-0`, { text: formatHour(h), dayOffset: 0 });
+      return {
+        hours,
+        converted,
+        headers: dates.map(formatDateHeader),
+        labels,
+        hasDayOffsets: false,
+      };
+    }
+
+    // Labels are computed against the first date; offsets are identical on the
+    // other days except across a DST change, which is rare within one poll.
+    const firstDate = dates[0];
+    const offsets: number[] = [];
+    for (const h of hours) {
+      for (const half of [0, 1] as const) {
+        const viewerDate = dateInTimeZone(
+          getSlotUtcDate(firstDate, h, half, eventTz!),
+          viewerTz!
+        );
+        const dayOffset = dayDiff(firstDate, viewerDate);
+        offsets.push(dayOffset);
+        labels.set(`${h}-${half}`, {
+          text: formatSlotTimeInTimezone(firstDate, h, half, eventTz!, viewerTz!),
+          dayOffset,
+        });
+      }
+    }
+    const columnShift = offsets.length ? offsets[0] : 0;
+    let hasDayOffsets = false;
+    for (const [key, label] of labels) {
+      const relative = label.dayOffset - columnShift;
+      labels.set(key, { ...label, dayOffset: relative });
+      if (relative !== 0) hasDayOffsets = true;
+    }
+    return {
+      hours,
+      converted,
+      headers: dates.map((d) => formatDateHeader(addDays(d, columnShift))),
+      labels,
+      hasDayOffsets,
+    };
+  }, [dates, startHour, endHour, eventTz, viewerTz]);
+}
+
+function TimeLabel({ label }: { label?: { text: string; dayOffset: number } }) {
+  if (!label) return null;
+  return (
+    <>
+      {label.text}
+      {label.dayOffset !== 0 && (
+        <sup
+          className="ml-0.5 text-[9px] font-semibold text-violet-600"
+          title={label.dayOffset > 0 ? "Next day" : "Previous day"}
+        >
+          {label.dayOffset > 0 ? `+${label.dayOffset}` : `−${-label.dayOffset}`}
+        </sup>
+      )}
+    </>
+  );
+}
+
+function TimeAxisLabels({
+  axis,
+  hour,
+  hourIndex,
+}: {
+  axis: TimeAxis;
+  hour: number;
+  hourIndex: number;
+}) {
+  if (axis.converted) {
+    return (
+      <>
+        {([0, 1] as const).map((half) => (
+          <div
+            key={half}
+            className="sticky left-0 z-[5] bg-white col-start-1 min-h-0 relative"
+            style={{ gridRow: `${2 + hourIndex * 2 + half} / span 1` }}
+          >
+            <span
+              className="absolute right-3 top-0 text-xs text-slate-500 whitespace-nowrap"
+              style={{ transform: "translateY(-0.5rem)" }}
+            >
+              <TimeLabel label={axis.labels.get(`${hour}-${half}`)} />
+            </span>
+          </div>
+        ))}
+      </>
+    );
+  }
+  return (
+    <div
+      className="sticky left-0 z-[5] bg-white col-start-1 min-h-0 relative"
+      style={{ gridRow: `${2 + hourIndex * 2} / span 2` }}
+    >
+      <span
+        className="absolute right-3 top-0 text-xs text-slate-500 whitespace-nowrap"
+        style={{ transform: "translateY(-0.5rem)" }}
+      >
+        <TimeLabel label={axis.labels.get(`${hour}-0`)} />
+      </span>
+    </div>
+  );
+}
+
+function DayOffsetNote({ axis }: { axis: TimeAxis }) {
+  if (!axis.hasDayOffsets) return null;
+  return (
+    <p className="mt-2 text-xs text-slate-500">
+      <span className="font-semibold text-violet-600">+1</span> /{" "}
+      <span className="font-semibold text-violet-600">−1</span> = the next / previous
+      day in your time zone.
+    </p>
+  );
 }
 
 function SlotTooltip({
@@ -198,100 +349,73 @@ function AvailabilityGridView(props: GroupAvailabilityGridProps) {
     setTooltipAnchorRect(null);
   }
 
-  const hours: number[] = [];
-  for (let h = startHour; h < endHour; h++) {
-    hours.push(h);
-  }
-
-  const eventTz = props.eventTimezone;
-  const viewerTz = props.viewerTimezone;
-  const showTimesInViewerTz =
-    !!eventTz &&
-    !!viewerTz &&
-    eventTz !== viewerTz &&
-    dates.length > 0;
-  const firstDate = dates[0] ?? "";
-
-  function getTimeLabel(hour: number, half: 0 | 1): string {
-    if (showTimesInViewerTz) {
-      return formatSlotTimeInTimezone(
-        firstDate,
-        hour,
-        half,
-        eventTz!,
-        viewerTz!
-      );
-    }
-    return half === 0 ? formatHour(hour) : "";
-  }
+  const axis = useTimeAxis(
+    dates,
+    startHour,
+    endHour,
+    props.eventTimezone,
+    props.viewerTimezone
+  );
+  const { hours } = axis;
 
   const totalParticipants = props.availability.length;
 
-  function getSlotCounts(slot: string): { great: number; ifNeeded: number } {
-    let great = 0;
-    let ifNeeded = 0;
+  // slot -> who marked it Great / If needed (built once per data change).
+  const slotNames = useMemo(() => {
+    const map = new Map<string, { great: string[]; ifNeeded: string[] }>();
+    const entry = (slot: string) => {
+      let e = map.get(slot);
+      if (!e) {
+        e = { great: [], ifNeeded: [] };
+        map.set(slot, e);
+      }
+      return e;
+    };
     for (const a of props.availability) {
-      if (a.slots.includes(slot)) great++;
-      else if (a.slotsIfNeeded?.includes(slot)) ifNeeded++;
+      const greatSet = new Set(a.slots);
+      for (const slot of greatSet) entry(slot).great.push(a.participantName);
+      for (const slot of new Set(a.slotsIfNeeded ?? [])) {
+        if (!greatSet.has(slot)) entry(slot).ifNeeded.push(a.participantName);
+      }
     }
-    return { great, ifNeeded };
-  }
+    return map;
+  }, [props.availability]);
 
   function getSlotTooltipNames(slot: string): {
     great: string[];
     ifNeeded: string[];
     unavailable: string[];
   } {
-    const great: string[] = [];
-    const ifNeeded: string[] = [];
-    for (const a of props.availability) {
-      if (a.slots.includes(slot)) great.push(a.participantName);
-      else if (a.slotsIfNeeded?.includes(slot)) ifNeeded.push(a.participantName);
-    }
+    const e = slotNames.get(slot);
+    const great = e?.great ?? [];
+    const ifNeeded = e?.ifNeeded ?? [];
+    const marked = new Set([...great, ...ifNeeded]);
     const unavailable = props.availability
       .map((a) => a.participantName)
-      .filter((n) => !great.includes(n) && !ifNeeded.includes(n));
+      .filter((n) => !marked.has(n));
     return { great, ifNeeded, unavailable };
   }
 
-  // Pre-compute min/max scores across all slots with any availability
-  const scoreCache = new Map<string, number>();
-  let minScore = Number.POSITIVE_INFINITY;
-  let maxScore = 0;
-
   const weight =
     props.disableIfNeeded ? 0 : (props.ifNeededWeight ?? DEFAULT_IF_NEEDED_WEIGHT);
-  for (const date of dates) {
-    for (const hour of hours) {
-      for (const half of [0, 1] as const) {
-        const slot = slotKey(date, hour, half);
-        const { great, ifNeeded } = getSlotCounts(slot);
-        if (great === 0 && ifNeeded === 0) continue;
-        const score = getSlotScoreValue(great, ifNeeded, weight);
-        scoreCache.set(slot, score);
-        if (score < minScore) minScore = score;
-        if (score > maxScore) maxScore = score;
-      }
-    }
-  }
-
-  const hasScoredSlots = maxScore > 0 && minScore !== Number.POSITIVE_INFINITY;
   const isSingleParticipant = props.availability.length === 1;
 
-  function getCellColor(slot: string, score: number | undefined): string | undefined {
+  function getCellColor(slot: string): string | undefined {
+    const e = slotNames.get(slot);
     // Single-participant view: use their actual choices (green / yellow / no fill)
     if (isSingleParticipant) {
-      const a = props.availability[0];
-      if (a.slots.includes(slot)) return availabilityColors.great.rgb;
-      if (a.slotsIfNeeded?.includes(slot)) return availabilityColors.ifNeeded.rgb;
+      if (e?.great.length) return availabilityColors.great.rgb;
+      if (e?.ifNeeded.length) return availabilityColors.ifNeeded.rgb;
       return undefined; // unavailable → default bg
     }
-    // Group view: white (zero) to green (opacity scale; darkest = best)
-    if (!hasScoredSlots || score === undefined) return undefined;
+    if (!e || totalParticipants === 0) return undefined;
+    const score = getSlotScoreValue(e.great.length, e.ifNeeded.length, weight);
+    if (score <= 0) return undefined;
+    // Group view: shade relative to the whole group, so full green means
+    // "great for everyone" rather than just "the best slot we have".
     const greenRgb = { r: 22, g: 163, b: 74 }; // green-600
-    if (maxScore === minScore) return `rgb(${greenRgb.r}, ${greenRgb.g}, ${greenRgb.b})`;
-    const t = (score - minScore) / (maxScore - minScore); // 0 = worst, 1 = best
-    const opacity = 0.2 + 0.8 * t; // worst = 0.2, best = 1
+    const t = Math.min(1, score / totalParticipants);
+    const opacity = 0.15 + 0.85 * t;
     return `rgba(${greenRgb.r}, ${greenRgb.g}, ${greenRgb.b}, ${opacity})`;
   }
 
@@ -301,59 +425,27 @@ function AvailabilityGridView(props: GroupAvailabilityGridProps) {
         <div
           className="inline-grid gap-0 pt-3"
           style={{
-            gridTemplateColumns: `80px repeat(${dates.length}, minmax(100px, 1fr))`,
+            gridTemplateColumns: `${axis.hasDayOffsets ? 92 : 80}px repeat(${dates.length}, minmax(100px, 1fr))`,
           }}
         >
         <div className="sticky left-0 z-[5] bg-white" />
-        {dates.map((date) => (
+        {dates.map((date, i) => (
           <div
             key={date}
             className="text-center text-xs font-medium text-slate-600 pb-2 px-1"
           >
-            {formatDateHeader(date)}
+            {axis.headers[i]}
           </div>
         ))}
 
         {hours.map((hour, hourIndex) => (
           <Fragment key={hour}>
-            {showTimesInViewerTz ? (
-              ([0, 1] as const).map((half) => (
-                <div
-                  key={half}
-                  className="sticky left-0 z-[5] bg-white col-start-1 min-h-0 relative"
-                  style={{ gridRow: `${2 + hourIndex * 2 + half} / span 1` }}
-                >
-                  <span
-                    className="absolute right-3 top-0 text-xs text-slate-500"
-                    style={{ transform: "translateY(-0.5rem)" }}
-                  >
-                    {getTimeLabel(hour, half)}
-                  </span>
-                </div>
-              ))
-            ) : (
-              <div
-                className="sticky left-0 z-[5] bg-white col-start-1 min-h-0 relative"
-                style={{ gridRow: `${2 + hourIndex * 2} / span 2` }}
-              >
-                <span
-                  className="absolute right-3 top-0 text-xs text-slate-500"
-                  style={{ transform: "translateY(-0.5rem)" }}
-                >
-                  {getTimeLabel(hour, 0)}
-                </span>
-              </div>
-            )}
+            <TimeAxisLabels axis={axis} hour={hour} hourIndex={hourIndex} />
             {[0, 1].map((half) =>
               dates.map((date) => {
                 const slot = slotKey(date, hour, half);
-                const score = scoreCache.get(slot);
-                const { great: greatNames, ifNeeded: ifNeededNames, unavailable: unavailableNames } =
-                  getSlotTooltipNames(slot);
-                const hasAny =
-                  greatNames.length || ifNeededNames.length || unavailableNames.length;
-                const cellColor = getCellColor(slot, score);
-                const isEmpty = !hasAny;
+                const cellColor = getCellColor(slot);
+                const isEmpty = totalParticipants === 0;
                 const isActive = activeTooltipSlot === slot;
 
                 return (
@@ -393,25 +485,29 @@ function AvailabilityGridView(props: GroupAvailabilityGridProps) {
         ))}
         </div>
       </div>
-      {totalParticipants > 0 && (
+      <DayOffsetNote axis={axis} />
+      {totalParticipants > 1 && (
         <p className="mt-4 text-xs text-slate-500">
-          Darker green = more people available; lightest green = fewer.
+          Darker green = works for more people. Hover or tap a cell to see who&apos;s available.
         </p>
       )}
 
       {activeTooltipSlot &&
         tooltipAnchorRect &&
         typeof document !== "undefined" &&
-        createPortal(
-          <SlotTooltip
-            tooltipRef={tooltipRef}
-            tooltipAnchorRect={tooltipAnchorRect}
-            greatNames={getSlotTooltipNames(activeTooltipSlot).great}
-            ifNeededNames={getSlotTooltipNames(activeTooltipSlot).ifNeeded}
-            unavailableNames={getSlotTooltipNames(activeTooltipSlot).unavailable}
-          />,
-          document.body
-        )}
+        (() => {
+          const names = getSlotTooltipNames(activeTooltipSlot);
+          return createPortal(
+            <SlotTooltip
+              tooltipRef={tooltipRef}
+              tooltipAnchorRect={tooltipAnchorRect}
+              greatNames={names.great}
+              ifNeededNames={names.ifNeeded}
+              unavailableNames={names.unavailable}
+            />,
+            document.body
+          );
+        })()}
     </div>
   );
 }
@@ -513,32 +609,14 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
     return () => el.removeEventListener("touchmove", onTouchMove);
   }, []);
 
-  const hours: number[] = [];
-  for (let h = startHour; h < endHour; h++) {
-    hours.push(h);
-  }
-
-  const eventTz = props.eventTimezone;
-  const viewerTz = props.viewerTimezone;
-  const showTimesInViewerTz =
-    !!eventTz &&
-    !!viewerTz &&
-    eventTz !== viewerTz &&
-    dates.length > 0;
-  const firstDate = dates[0] ?? "";
-
-  function getTimeLabel(hour: number, half: 0 | 1): string {
-    if (showTimesInViewerTz) {
-      return formatSlotTimeInTimezone(
-        firstDate,
-        hour,
-        half,
-        eventTz!,
-        viewerTz!
-      );
-    }
-    return half === 0 ? formatHour(hour) : "";
-  }
+  const axis = useTimeAxis(
+    dates,
+    startHour,
+    endHour,
+    props.eventTimezone,
+    props.viewerTimezone
+  );
+  const { hours } = axis;
 
   const others = useMemo(() => props.othersAvailability ?? [], [props.othersAvailability]);
 
@@ -559,16 +637,16 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
     [props]
   );
 
-  const getOthersCount = useCallback(
-    (slot: string): number => {
-      let n = 0;
-      for (const o of others) {
-        if (o.slots.includes(slot) || o.slotsIfNeeded?.includes(slot)) n++;
+  // slot -> how many other respondents marked it Great or If needed.
+  const othersCountBySlot = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of others) {
+      for (const slot of new Set([...o.slots, ...(o.slotsIfNeeded ?? [])])) {
+        map.set(slot, (map.get(slot) ?? 0) + 1);
       }
-      return n;
-    },
-    [others]
-  );
+    }
+    return map;
+  }, [others]);
 
   const handleMouseDown = useCallback(
     (slot: string) => {
@@ -577,12 +655,17 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
         return;
       }
       setIsDragging(true);
-      dragApplyRef.current = paintAs;
 
       const great = slotsGreatRef.current;
       const ifNeeded = slotsIfNeededRef.current;
       const inGreat = great.includes(slot);
       const inIfNeeded = ifNeeded.includes(slot);
+
+      // Starting a drag on a cell that already has this mark toggles it off,
+      // and the rest of the drag erases too (like most scheduling grids).
+      const startsOnSameMark =
+        (paintAs === "great" && inGreat) || (paintAs === "ifNeeded" && inIfNeeded);
+      dragApplyRef.current = startsOnSameMark ? "unavailable" : paintAs;
 
       if (paintAs === "unavailable") {
         emitSlots(
@@ -650,8 +733,10 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
     paintHandlersRef.current = { handleMouseDown, handleMouseEnter, handleMouseUp };
   }, [handleMouseDown, handleMouseEnter, handleMouseUp]);
 
-  const inGreat = (slot: string) => props.slotsGreat.includes(slot);
-  const inIfNeeded = (slot: string) => props.slotsIfNeeded.includes(slot);
+  const greatSet = useMemo(() => new Set(props.slotsGreat), [props.slotsGreat]);
+  const ifNeededSet = useMemo(() => new Set(props.slotsIfNeeded), [props.slotsIfNeeded]);
+  const inGreat = (slot: string) => greatSet.has(slot);
+  const inIfNeeded = (slot: string) => ifNeededSet.has(slot);
   const othersCount = others.length;
 
   const handleTouchStart = useCallback(
@@ -697,7 +782,7 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
   );
 
   return (
-    <div className="select-none">
+    <div className="select-none [-webkit-touch-callout:none]">
       {/* Paint mode toolbar — outside scroll so it stays anchored when grid scrolls horizontally */}
       <div className="flex items-center gap-2 mb-3 flex-wrap">
         <span className="text-sm text-slate-600">Mark as:</span>
@@ -812,55 +897,28 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
         <div
           className="inline-grid gap-0 pt-4"
         style={{
-          gridTemplateColumns: `80px repeat(${dates.length}, minmax(100px, 1fr))`,
+          gridTemplateColumns: `${axis.hasDayOffsets ? 92 : 80}px repeat(${dates.length}, minmax(100px, 1fr))`,
         }}
       >
         <div className="sticky left-0 z-[5] bg-white" />
-        {dates.map((date) => (
+        {dates.map((date, idx) => (
           <div
             key={date}
             className="text-center text-xs font-medium text-slate-600 pb-2 px-1"
           >
-            {formatDateHeader(date)}
+            {axis.headers[idx]}
           </div>
         ))}
 
         {hours.map((hour, hourIndex) => (
           <Fragment key={hour}>
-            {showTimesInViewerTz ? (
-              ([0, 1] as const).map((half) => (
-                <div
-                  key={half}
-                  className="sticky left-0 z-[5] bg-white col-start-1 min-h-0 relative"
-                  style={{ gridRow: `${2 + hourIndex * 2 + half} / span 1` }}
-                >
-                  <span
-                    className="absolute right-3 top-0 text-xs text-slate-500"
-                    style={{ transform: "translateY(-0.5rem)" }}
-                  >
-                    {getTimeLabel(hour, half)}
-                  </span>
-                </div>
-              ))
-            ) : (
-              <div
-                className="sticky left-0 z-[5] bg-white col-start-1 min-h-0 relative"
-                style={{ gridRow: `${2 + hourIndex * 2} / span 2` }}
-              >
-                <span
-                  className="absolute right-3 top-0 text-xs text-slate-500"
-                  style={{ transform: "translateY(-0.5rem)" }}
-                >
-                  {getTimeLabel(hour, 0)}
-                </span>
-              </div>
-            )}
+            <TimeAxisLabels axis={axis} hour={hour} hourIndex={hourIndex} />
             {[0, 1].map((half) =>
               dates.map((date) => {
                 const slot = slotKey(date, hour, half);
                 const great = inGreat(slot);
                 const ifNeeded = inIfNeeded(slot);
-                const n = othersCount > 0 ? getOthersCount(slot) : 0;
+                const n = othersCount > 0 ? (othersCountBySlot.get(slot) ?? 0) : 0;
                 const overlayOpacity =
                   othersCount > 0 && n > 0
                     ? Math.min(0.15 + (n / othersCount) * 0.35, 0.5)
@@ -905,6 +963,7 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
         ))}
         </div>
       </div>
+      <DayOffsetNote axis={axis} />
       {othersCount > 0 && (
         <p className="mt-2 text-xs text-slate-500">
           Shaded background shows when others are available.
