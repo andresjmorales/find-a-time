@@ -37,7 +37,7 @@ A lightweight scheduling poll: pick dates and hours, share the event URL, and re
 ## How it works
 
 1. **Create an event** (home page)  
-   - Choose dates (calendar, today + next 2 days by default, up to 7 days), time range (e.g. 9 AM–5 PM), and your time zone (dropdown; defaults to browser). Event name is last, right above the create button.  
+   - Choose dates (calendar, today + next 2 days by default, up to 7 days), time range (e.g. 9 AM–5 PM, or as late as midnight), and your time zone (dropdown; defaults to browser). Event name is last, right above the create button.  
    - If you pick a time zone here, it’s pre-filled on the next screen so you don’t have to choose it twice. (If someone opens the shared link in a new tab, they see their own browser time zone.)  
    - Optional: expiration date and advanced options (disable “If needed”, weight for “If needed” in scoring, hide results until expiration).
 
@@ -45,10 +45,11 @@ A lightweight scheduling poll: pick dates and hours, share the event URL, and re
    - You get a unique event URL (e.g. `/event/abc123`). Share it via WhatsApp, email, etc. The page title and Open Graph metadata include the event name for nice link previews.
 
 3. **Respondents add availability**  
-   - Open the link → **Add your availability** tab: your time zone is detected (or pre-filled if you just created the event and chose one). Change it in the dropdown if needed, then click or drag on the grid to mark slots as **Great** (green), **If needed** (yellow), or **Unavailable** (red). Optional free-text “Other availability” for times that don’t fit the grid. Name field sits just above **Submit availability**.
+   - Open the link → **Add your availability** tab: your time zone is detected (or pre-filled if you just created the event and chose one). Change it in the dropdown if needed, then click or drag on the grid to mark slots as **Great** (green), **If needed** (yellow), or **Unavailable** (red). Optional free-text “Other availability” for times that don’t fit the grid. Name field sits just above **Submit availability**.  
+   - Coming back to the link later pre-loads your previous answers so you can edit them. If you type a name someone else already used, you’re warned before replacing their response.
 
 4. **View results**  
-   - **Group results** tab: heatmap of who’s available when, plus **Top 3 suggested times** (scored by “Great” and “If needed” with configurable weight). Optional notes and “If needed” responses are summarized.
+   - **Group results** tab: heatmap of who’s available when (darkest = works for everyone), plus **Top 3 suggested times** (scored by “Great” and “If needed” with configurable weight; back-to-back half-hours with the same people are merged into one range). Optional notes and “If needed” responses are summarized. Results refresh automatically while the page is open.
 
 ## Screenshots on mobile browser
 
@@ -61,8 +62,9 @@ A lightweight scheduling poll: pick dates and hours, share the event URL, and re
 
 - **Event options:** dates (default today + next 2 days), hours, timezone dropdown (pre-filled on availability screen when coming from creation), event name, optional expiration.  
 - **Respondent experience:** grid in event timezone; Great / If needed / Unavailable; optional “If needed” and configurable weight in scoring; optional free-text availability.  
-- **Results:** group availability grid, top 3 slots, optional “hide results until expiration.”  
-- **Storage:** in-memory/JSON for local dev; **Upstash Redis** (or Vercel KV) in production.
+- **Results:** group availability grid, top 3 time ranges, optional “hide results until expiration” (enforced server-side: responses aren’t sent to browsers until the poll closes).  
+- **Time zones:** respondents see the grid in their own time zone; dates and “+1 day” markers adjust when times cross midnight.  
+- **Storage:** JSON file for local dev; **Upstash Redis** (or Vercel KV) in production. Polls are deleted automatically 90 days after their last date (or expiration date, if later) — see `EVENT_RETENTION_DAYS` in `src/lib/eventTime.ts`.
 
 ## Tech stack
 

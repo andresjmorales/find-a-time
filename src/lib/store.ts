@@ -1,8 +1,14 @@
+import { randomUUID } from "crypto";
 import fs from "fs";
 import path from "path";
 import { Redis } from "@upstash/redis";
 import { EventWithAvailability, Availability } from "./types";
-import { sameParticipant } from "./eventTime";
+import {
+  EVENT_RETENTION_DAYS,
+  MAX_PARTICIPANTS,
+  addDays,
+  sameParticipant,
+} from "./eventTime";
 
 const LEGACY_STORAGE_KEY = "find-a-time:events";
 const EVENT_KEY_PREFIX = "find-a-time:event:";
@@ -67,6 +73,41 @@ function getRedis(): Redis {
   throw new Error("Redis env vars not set");
 }
 
+/**
+ * Seconds until this event should be deleted: EVENT_RETENTION_DAYS after the
+ * later of its last poll date and its expiration date (never less than that
+ * many days from now, so a freshly touched event always has a useful life).
+ */
+function retentionSeconds(event: EventWithAvailability): number {
+  const lastDate = [...event.dates].sort().at(-1);
+  const candidates = [Date.now()];
+  if (lastDate) candidates.push(Date.parse(`${lastDate}T00:00:00Z`));
+  if (event.expiresAt) {
+    const exp = Date.parse(
+      event.expiresAt.includes("T") ? event.expiresAt : `${event.expiresAt}T00:00:00Z`
+    );
+    if (Number.isFinite(exp)) candidates.push(exp);
+  }
+  const anchor = Math.max(...candidates.filter(Number.isFinite));
+  const deleteAt = Date.parse(
+    `${addDays(new Date(anchor).toISOString().slice(0, 10), EVENT_RETENTION_DAYS)}T00:00:00Z`
+  );
+  return Math.max(86_400, Math.ceil((deleteAt - Date.now()) / 1000));
+}
+
+/** A response with this name exists and the caller didn't ask to replace it. */
+export class NameTakenError extends Error {
+  constructor() {
+    super("Name already taken");
+  }
+}
+
+export class TooManyParticipantsError extends Error {
+  constructor() {
+    super("Too many participants");
+  }
+}
+
 function parseStored(raw: unknown): EventWithAvailability | null {
   if (raw == null) return null;
   const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -115,7 +156,9 @@ async function migrateLegacyEvent(
   const events = normalizeEvents(parsed as Record<string, unknown>);
   const event = events[id];
   if (!event) return null;
-  await redis.set(eventKey(id), JSON.stringify(event));
+  await redis.set(eventKey(id), JSON.stringify(event), {
+    ex: retentionSeconds(event),
+  });
   return event;
 }
 
@@ -129,7 +172,9 @@ async function readEventRedis(id: string): Promise<EventWithAvailability | null>
 
 async function writeEventRedis(event: EventWithAvailability): Promise<void> {
   const redis = getRedis();
-  await redis.set(eventKey(event.id), JSON.stringify(event));
+  await redis.set(eventKey(event.id), JSON.stringify(event), {
+    ex: retentionSeconds(event),
+  });
 }
 
 /**
@@ -142,13 +187,22 @@ async function withEventLock<T>(
 ): Promise<T> {
   const redis = getRedis();
   const lockKey = `${EVENT_KEY_PREFIX}lock:${id}`;
+  const token = randomUUID();
   for (let attempt = 0; attempt < 8; attempt++) {
-    const locked = await redis.set(lockKey, "1", { nx: true, px: 4000 });
+    const locked = await redis.set(lockKey, token, { nx: true, px: 4000 });
     if (locked) {
       try {
         return await fn();
       } finally {
-        await redis.del(lockKey);
+        // Only release the lock if it's still ours (it may have expired and
+        // been taken by another request if fn ran unusually long).
+        await redis
+          .eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            [lockKey],
+            [token]
+          )
+          .catch((err) => console.error("Lock release failed:", err));
       }
     }
     await sleep(40 + attempt * 30);
@@ -164,6 +218,7 @@ export async function createEvent(
     // NX: refuse to overwrite if an ID somehow already exists
     const ok = await redis.set(eventKey(event.id), JSON.stringify(event), {
       nx: true,
+      ex: retentionSeconds(event),
     });
     if (!ok) {
       throw new Error("Event ID collision");
@@ -172,7 +227,7 @@ export async function createEvent(
   }
 
   const events = readEventsSync();
-  if (events[event.id]) {
+  if (Object.hasOwn(events, event.id)) {
     throw new Error("Event ID collision");
   }
   events[event.id] = event;
@@ -187,7 +242,7 @@ export async function getEvent(
     return readEventRedis(id);
   }
   const events = readEventsSync();
-  return events[id] ?? null;
+  return Object.hasOwn(events, id) ? events[id] : null;
 }
 
 function applyAvailability(
@@ -196,8 +251,19 @@ function applyAvailability(
   slots: string[],
   slotsIfNeeded: string[],
   timezone?: string,
-  otherAvailabilityNote?: string
+  otherAvailabilityNote?: string,
+  replaceExisting = true
 ): EventWithAvailability {
+  const isNewParticipant = !event.availability.some((a) =>
+    sameParticipant(a.participantName, participantName)
+  );
+  if (!isNewParticipant && !replaceExisting) {
+    throw new NameTakenError();
+  }
+  if (isNewParticipant && event.availability.length >= MAX_PARTICIPANTS) {
+    throw new TooManyParticipantsError();
+  }
+
   const entry: Availability = {
     participantName,
     timezone,
@@ -223,7 +289,8 @@ export async function addAvailability(
   slots: string[],
   slotsIfNeeded: string[] = [],
   timezone?: string,
-  otherAvailabilityNote?: string
+  otherAvailabilityNote?: string,
+  replaceExisting = true
 ): Promise<EventWithAvailability | null> {
   if (hasRedisConfig()) {
     return withEventLock(eventId, async () => {
@@ -235,7 +302,8 @@ export async function addAvailability(
         slots,
         slotsIfNeeded,
         timezone,
-        otherAvailabilityNote
+        otherAvailabilityNote,
+        replaceExisting
       );
       await writeEventRedis(updated);
       return updated;
@@ -243,15 +311,16 @@ export async function addAvailability(
   }
 
   const events = readEventsSync();
+  if (!Object.hasOwn(events, eventId)) return null;
   const event = events[eventId];
-  if (!event) return null;
   const updated = applyAvailability(
     event,
     participantName,
     slots,
     slotsIfNeeded,
     timezone,
-    otherAvailabilityNote
+    otherAvailabilityNote,
+    replaceExisting
   );
   events[eventId] = updated;
   writeEventsSync(events);

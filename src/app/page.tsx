@@ -4,7 +4,11 @@ import { useState, useMemo, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import DatePicker from "@/components/DatePicker";
 import { getTimezoneOptions } from "@/lib/timezones";
-import { MAX_EVENT_DATES } from "@/lib/eventTime";
+import {
+  MAX_EVENT_DATES,
+  MAX_EVENT_NAME_LENGTH,
+  formatHourLabel,
+} from "@/lib/eventTime";
 
 /** Number of preset days selected by default: today plus the next 2 days (3 days total). */
 export const DEFAULT_PRESET_DAYS_COUNT = 3;
@@ -84,7 +88,13 @@ export default function Home() {
   const [expiresAt, setExpiresAt] = useState("");
   const [hideResultsUntilExpiration, setHideResultsUntilExpiration] = useState(false);
 
-  const hourOptions = Array.from({ length: 24 }, (_, i) => i);
+  const startHourOptions = Array.from({ length: 24 }, (_, i) => i); // 12 AM … 11 PM
+  const endHourOptions = Array.from({ length: 24 }, (_, i) => i + 1); // 1 AM … 12 AM (midnight)
+  const todayLocal = useSyncExternalStore(
+    subscribeNoop,
+    () => formatLocalDate(new Date()),
+    () => ""
+  );
 
   const creatorTimezoneOptions = useMemo(() => {
     const opts = getTimezoneOptions(selectedTimezone);
@@ -145,9 +155,7 @@ export default function Home() {
   }
 
   function formatHour(hour: number): string {
-    const ampm = hour >= 12 ? "PM" : "AM";
-    const h = hour === 0 ? 12 : hour > 12 ? hour - 12 : hour;
-    return `${h}:00 ${ampm}`;
+    return hour === 24 ? "12:00 AM (midnight)" : formatHourLabel(hour);
   }
 
   return (
@@ -175,6 +183,9 @@ export default function Home() {
         {dates.length > 0 && (
           <p className="text-sm text-slate-500 mt-2 text-center">
             {dates.length} date{dates.length !== 1 ? "s" : ""} selected
+            {dates.length >= MAX_PRESET_DAYS_LIMIT && (
+              <> (maximum {MAX_PRESET_DAYS_LIMIT} — tap a date to deselect it)</>
+            )}
           </p>
         )}
       </div>
@@ -194,7 +205,7 @@ export default function Home() {
               onChange={(e) => setStartHour(Number(e.target.value))}
               className="w-full px-3 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-violet-500 outline-none text-slate-900"
             >
-              {hourOptions.map((h) => (
+              {startHourOptions.map((h) => (
                 <option key={h} value={h}>
                   {formatHour(h)}
                 </option>
@@ -209,7 +220,7 @@ export default function Home() {
               onChange={(e) => setEndHour(Number(e.target.value))}
               className="w-full px-3 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-violet-500 outline-none text-slate-900"
             >
-              {hourOptions.map((h) => (
+              {endHourOptions.map((h) => (
                 <option key={h} value={h}>
                   {formatHour(h)}
                 </option>
@@ -241,6 +252,7 @@ export default function Home() {
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
+          maxLength={MAX_EVENT_NAME_LENGTH}
           placeholder="e.g. Meet at the dog park"
           className="w-full px-4 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-violet-500 focus:border-violet-500 outline-none text-slate-900"
         />
@@ -320,7 +332,7 @@ export default function Home() {
                     id="expires-at"
                     value={expiresAt}
                     onChange={(e) => setExpiresAt(e.target.value)}
-                    min={new Date().toISOString().slice(0, 10)}
+                    min={todayLocal || undefined}
                     className="px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-violet-500 outline-none text-slate-900"
                   />
                 </div>

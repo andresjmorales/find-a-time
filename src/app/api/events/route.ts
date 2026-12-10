@@ -1,10 +1,11 @@
 import { randomBytes } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { createEvent, getEvent } from "@/lib/store";
+import { createEvent } from "@/lib/store";
 import { EventWithAvailability } from "@/lib/types";
 import {
   MAX_EVENT_DATES,
   MAX_EVENT_NAME_LENGTH,
+  getExpirationInstant,
   isValidDateString,
   isValidTimeZone,
 } from "@/lib/eventTime";
@@ -25,6 +26,9 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
@@ -65,7 +69,7 @@ export async function POST(request: NextRequest) {
     startHour < 0 ||
     startHour > 23 ||
     endHour < 1 ||
-    endHour > 23 ||
+    endHour > 24 ||
     startHour >= endHour
   ) {
     return NextResponse.json(
@@ -107,24 +111,17 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let id = "";
-  let allocated = false;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    id = generateShortId();
-    if (!(await getEvent(id))) {
-      allocated = true;
-      break;
-    }
-  }
-  if (!allocated) {
+  if (
+    expiresAtRaw &&
+    getExpirationInstant(expiresAtRaw, eventTimezone).getTime() < Date.now()
+  ) {
     return NextResponse.json(
-      { error: "Could not allocate a unique event id. Please try again." },
-      { status: 503 }
+      { error: "Expiration date is in the past" },
+      { status: 400 }
     );
   }
 
-  const event: EventWithAvailability = {
-    id,
+  const baseEvent: Omit<EventWithAvailability, "id"> = {
     name: nameRaw,
     dates,
     startHour,
@@ -145,17 +142,24 @@ export async function POST(request: NextRequest) {
   };
 
   try {
-    await createEvent(event);
-    return NextResponse.json(event, { status: 201 });
+    // createEvent refuses to overwrite an existing id (Redis NX), so just retry
+    // on the (astronomically unlikely) collision.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const event: EventWithAvailability = { id: generateShortId(), ...baseEvent };
+      try {
+        await createEvent(event);
+        return NextResponse.json(event, { status: 201 });
+      } catch (err) {
+        if (err instanceof Error && err.message === "Event ID collision") continue;
+        throw err;
+      }
+    }
+    return NextResponse.json(
+      { error: "Could not allocate a unique event id. Please try again." },
+      { status: 503 }
+    );
   } catch (err) {
     console.error("Create event failed:", err);
-    const message = err instanceof Error ? err.message : "";
-    if (message === "Event ID collision") {
-      return NextResponse.json(
-        { error: "Could not allocate a unique event id. Please try again." },
-        { status: 503 }
-      );
-    }
     return NextResponse.json(
       {
         error:

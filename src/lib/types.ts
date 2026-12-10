@@ -3,7 +3,7 @@ export interface Event {
   name: string;
   dates: string[]; // ISO date strings like "2025-03-15"
   startHour: number; // 0-23
-  endHour: number; // 0-23
+  endHour: number; // 1-24 (24 = midnight at the end of the day)
   eventTimezone?: string; // creator's TZ; grid is in this TZ
   createdAt: string;
   /** When true, respondents only see Great / Unavailable (no "If needed"). */
@@ -26,4 +26,11 @@ export interface Availability {
 
 export interface EventWithAvailability extends Event {
   availability: Availability[];
+  /**
+   * Number of responses. Only set on API responses; when results are hidden
+   * until expiration, `availability` is emptied and this still carries the count.
+   */
+  responseCount?: number;
+  /** Set on API responses when availability was withheld (hidden results). */
+  resultsHidden?: boolean;
 }
