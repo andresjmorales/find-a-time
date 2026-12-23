@@ -2,7 +2,7 @@
 
 import { Fragment, useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { availabilityColors, UNAVAILABLE_HEX, getUnavailableGridBg, getUnavailableTextUnselectedHex } from "@/lib/availabilityColors";
+import { availabilityColors, CHIP_TEXT_SELECTED, UNAVAILABLE_HEX, getUnavailableGridBg, getUnavailableTextUnselectedHex } from "@/lib/availabilityColors";
 import { getSlotScoreValue, DEFAULT_IF_NEEDED_WEIGHT } from "@/lib/scoring";
 import { formatSlotTimeInTimezone, getSlotUtcDate } from "@/lib/timezones";
 import { addDays, dateInTimeZone, dayDiff } from "@/lib/eventTime";
@@ -60,17 +60,77 @@ function formatHour(hour: number): string {
   return `${h} ${ampm}`;
 }
 
-function formatDateHeader(dateStr: string): string {
+interface DateHeader {
+  weekday: string;
+  day: string;
+}
+
+function formatDateHeader(dateStr: string): DateHeader {
   const date = new Date(dateStr + "T12:00:00");
-  return date.toLocaleDateString("default", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
+  return {
+    weekday: date.toLocaleDateString("default", { weekday: "short" }),
+    day: date.toLocaleDateString("default", { month: "short", day: "numeric" }),
+  };
+}
+
+/** Stacked on two lines so columns can be narrow on phones. */
+function DayHeader({ header }: { header: DateHeader }) {
+  return (
+    <>
+      <span className="block text-slate-500">{header.weekday}</span>
+      <span className="block whitespace-nowrap">{header.day}</span>
+    </>
+  );
+}
+
+/** Day columns shrink to MIN (then the grid scrolls sideways) and grow to MAX. */
+const DAY_COLUMN_MIN_PX = 52;
+const DAY_COLUMN_MAX_PX = 120;
+
+function gridColumns(axis: TimeAxis, dayCount: number): React.CSSProperties {
+  // Room for "10 AM", "10:30 PM", or "10:30 PM +1".
+  const labelPx = axis.hasDayOffsets ? 80 : axis.converted ? 66 : 50;
+  return {
+    gridTemplateColumns: `${labelPx}px repeat(${dayCount}, minmax(${DAY_COLUMN_MIN_PX}px, ${DAY_COLUMN_MAX_PX}px))`,
+    // Without this the grid box stays viewport-wide and the sticky labels unstick.
+    minWidth: labelPx + dayCount * DAY_COLUMN_MIN_PX,
+  };
 }
 
 function slotKey(date: string, hour: number, half: number): string {
   return `${date}T${String(hour).padStart(2, "0")}:${half === 0 ? "00" : "30"}`;
+}
+
+/** Grid position of a slot: column = date index, row = half-hours since startHour. */
+function slotPosition(slot: string, dates: string[], startHour: number) {
+  const [date, time] = slot.split("T");
+  const [h, m] = time.split(":").map(Number);
+  return { col: dates.indexOf(date), row: (h - startHour) * 2 + (m >= 30 ? 1 : 0) };
+}
+
+function slotAt(col: number, row: number, dates: string[], startHour: number): string {
+  return slotKey(dates[col], startHour + Math.floor(row / 2), row % 2);
+}
+
+/** Slots on the straight line between two cells, excluding the first. */
+function slotsOnLine(
+  from: string,
+  to: string,
+  dates: string[],
+  startHour: number
+): string[] {
+  const a = slotPosition(from, dates, startHour);
+  const b = slotPosition(to, dates, startHour);
+  const steps = Math.max(Math.abs(b.col - a.col), Math.abs(b.row - a.row));
+  return Array.from({ length: steps }, (_, i) => {
+    const t = (i + 1) / steps;
+    return slotAt(
+      Math.round(a.col + (b.col - a.col) * t),
+      Math.round(a.row + (b.row - a.row) * t),
+      dates,
+      startHour
+    );
+  });
 }
 
 interface TimeAxis {
@@ -78,7 +138,7 @@ interface TimeAxis {
   /** True when row labels are converted to the viewer's timezone (half-hour labels). */
   converted: boolean;
   /** Column header text per event date (shifted to the viewer's date when the whole column moves). */
-  headers: string[];
+  headers: DateHeader[];
   /** Row label per `${hour}-${half}`. */
   labels: Map<string, { text: string; dayOffset: number }>;
   /** True if any row label is marked as falling on a different day than its column header. */
@@ -106,7 +166,10 @@ function useTimeAxis(
     const labels = new Map<string, { text: string; dayOffset: number }>();
 
     if (!converted) {
-      for (const h of hours) labels.set(`${h}-0`, { text: formatHour(h), dayOffset: 0 });
+      for (const h of hours) {
+        labels.set(`${h}-0`, { text: formatHour(h), dayOffset: 0 });
+        labels.set(`${h}-1`, { text: formatHour(h).replace(" ", ":30 "), dayOffset: 0 });
+      }
       return {
         hours,
         converted,
@@ -187,7 +250,7 @@ function TimeAxisLabels({
             style={{ gridRow: `${2 + hourIndex * 2 + half} / span 1` }}
           >
             <span
-              className="absolute right-3 top-0 text-xs text-slate-500 whitespace-nowrap"
+              className="absolute right-2 top-0 text-xs text-slate-500 whitespace-nowrap"
               style={{ transform: "translateY(-0.5rem)" }}
             >
               <TimeLabel label={axis.labels.get(`${hour}-${half}`)} />
@@ -203,7 +266,7 @@ function TimeAxisLabels({
       style={{ gridRow: `${2 + hourIndex * 2} / span 2` }}
     >
       <span
-        className="absolute right-3 top-0 text-xs text-slate-500 whitespace-nowrap"
+        className="absolute right-2 top-0 text-xs text-slate-500 whitespace-nowrap"
         style={{ transform: "translateY(-0.5rem)" }}
       >
         <TimeLabel label={axis.labels.get(`${hour}-0`)} />
@@ -423,10 +486,8 @@ function AvailabilityGridView(props: GroupAvailabilityGridProps) {
     <div>
       <div ref={viewGridRef} className="overflow-x-auto">
         <div
-          className="inline-grid gap-0 pt-3"
-          style={{
-            gridTemplateColumns: `${axis.hasDayOffsets ? 92 : 80}px repeat(${dates.length}, minmax(100px, 1fr))`,
-          }}
+          className="grid gap-0 pt-3"
+          style={gridColumns(axis, dates.length)}
         >
         <div className="sticky left-0 z-[5] bg-white" />
         {dates.map((date, i) => (
@@ -434,7 +495,7 @@ function AvailabilityGridView(props: GroupAvailabilityGridProps) {
             key={date}
             className="text-center text-xs font-medium text-slate-600 pb-2 px-1"
           >
-            {axis.headers[i]}
+            <DayHeader header={axis.headers[i]} />
           </div>
         ))}
 
@@ -514,9 +575,10 @@ function AvailabilityGridView(props: GroupAvailabilityGridProps) {
 
 function AvailabilityGridInput(props: AvailabilityGridInputProps) {
   const { dates, startHour, endHour } = props;
-  const [isDragging, setIsDragging] = useState(false);
   const [paintAs, setPaintAs] = useState<SlotMark>("great");
   const dragApplyRef = useRef<SlotMark>("great");
+  /** Last cell painted by the drag in progress; null when not dragging. */
+  const dragLastSlotRef = useRef<string | null>(null);
 
   // Input mode: scoring info tooltip (portal, viewport-aware)
   const scoringInfoRef = useRef<HTMLElement>(null);
@@ -648,85 +710,57 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
     return map;
   }, [others]);
 
+  const applyMark = useCallback(
+    (slots: string[], mark: SlotMark) => {
+      const touched = new Set(slots);
+      const great = slotsGreatRef.current.filter((s) => !touched.has(s));
+      const ifNeeded = slotsIfNeededRef.current.filter((s) => !touched.has(s));
+      if (mark === "great") great.push(...touched);
+      if (mark === "ifNeeded") ifNeeded.push(...touched);
+      emitSlots(great, ifNeeded);
+    },
+    [emitSlots]
+  );
+
+  /** What marking `slot` should do: apply the current mark, or erase it if already there. */
+  const getToggleMark = useCallback(
+    (slot: string): SlotMark => {
+      const already =
+        (paintAs === "great" && slotsGreatRef.current.includes(slot)) ||
+        (paintAs === "ifNeeded" && slotsIfNeededRef.current.includes(slot));
+      return already ? "unavailable" : paintAs;
+    },
+    [paintAs]
+  );
+
   const handleMouseDown = useCallback(
     (slot: string) => {
       if (didTouchPaintRef.current) {
         didTouchPaintRef.current = false;
         return;
       }
-      setIsDragging(true);
-
-      const great = slotsGreatRef.current;
-      const ifNeeded = slotsIfNeededRef.current;
-      const inGreat = great.includes(slot);
-      const inIfNeeded = ifNeeded.includes(slot);
-
       // Starting a drag on a cell that already has this mark toggles it off,
       // and the rest of the drag erases too (like most scheduling grids).
-      const startsOnSameMark =
-        (paintAs === "great" && inGreat) || (paintAs === "ifNeeded" && inIfNeeded);
-      dragApplyRef.current = startsOnSameMark ? "unavailable" : paintAs;
-
-      if (paintAs === "unavailable") {
-        emitSlots(
-          great.filter((s) => s !== slot),
-          ifNeeded.filter((s) => s !== slot)
-        );
-        return;
-      }
-      if (paintAs === "great") {
-        emitSlots(
-          inGreat ? great.filter((s) => s !== slot) : [...great.filter((s) => s !== slot), slot],
-          ifNeeded.filter((s) => s !== slot)
-        );
-        return;
-      }
-      // ifNeeded
-      emitSlots(
-        great.filter((s) => s !== slot),
-        inIfNeeded
-          ? ifNeeded.filter((s) => s !== slot)
-          : [...ifNeeded.filter((s) => s !== slot), slot]
-      );
+      dragApplyRef.current = getToggleMark(slot);
+      dragLastSlotRef.current = slot;
+      applyMark([slot], dragApplyRef.current);
     },
-    [paintAs, emitSlots]
+    [applyMark, getToggleMark]
   );
 
   const handleMouseEnter = useCallback(
     (slot: string) => {
-      if (!isDragging) return;
-      const mark = dragApplyRef.current;
-      const great = slotsGreatRef.current;
-      const ifNeeded = slotsIfNeededRef.current;
-
-      if (mark === "unavailable") {
-        emitSlots(
-          great.filter((s) => s !== slot),
-          ifNeeded.filter((s) => s !== slot)
-        );
-        return;
-      }
-      if (mark === "great") {
-        if (!great.includes(slot)) {
-          emitSlots(
-            [...great, slot],
-            ifNeeded.filter((s) => s !== slot)
-          );
-        }
-        return;
-      }
-      if (!ifNeeded.includes(slot)) {
-        emitSlots(
-          great.filter((s) => s !== slot),
-          [...ifNeeded, slot]
-        );
-      }
+      const from = dragLastSlotRef.current;
+      if (!from) return;
+      dragLastSlotRef.current = slot;
+      // Pointer events are sampled, so a fast drag jumps over cells: fill the line between.
+      applyMark(slotsOnLine(from, slot, dates, startHour), dragApplyRef.current);
     },
-    [isDragging, emitSlots]
+    [applyMark, dates, startHour]
   );
 
   const handleMouseUp = useCallback(() => {
-    setIsDragging(false);
+    dragLastSlotRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -738,6 +772,41 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
   const inGreat = (slot: string) => greatSet.has(slot);
   const inIfNeeded = (slot: string) => ifNeededSet.has(slot);
   const othersCount = others.length;
+
+  // Keyboard: the grid is one tab stop, arrows move between cells, Space/Enter
+  // marks, and Shift+arrow copies the current cell's mark along the way.
+  const [activeSlot, setActiveSlot] = useState<string | null>(null);
+  const firstSlot = slotKey(dates[0], startHour, 0);
+  const tabStop =
+    activeSlot && slotPosition(activeSlot, dates, startHour).col >= 0 ? activeSlot : firstSlot;
+
+  function handleKeyDown(e: React.KeyboardEvent) {
+    const slot = (e.target as HTMLElement).closest("[data-slot]")?.getAttribute("data-slot");
+    if (!slot || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === " " || e.key === "Enter") {
+      e.preventDefault();
+      applyMark([slot], getToggleMark(slot));
+      return;
+    }
+    const move = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[
+      e.key
+    ];
+    if (!move) return;
+    e.preventDefault();
+    const { col, row } = slotPosition(slot, dates, startHour);
+    const nextCol = col + move[0];
+    const nextRow = row + move[1];
+    if (nextCol < 0 || nextCol >= dates.length) return;
+    if (nextRow < 0 || nextRow >= hours.length * 2) return;
+    const next = slotAt(nextCol, nextRow, dates, startHour);
+    if (e.shiftKey) {
+      applyMark(
+        [next],
+        inGreat(slot) ? "great" : inIfNeeded(slot) ? "ifNeeded" : "unavailable"
+      );
+    }
+    inputGridRef.current?.querySelector<HTMLElement>(`[data-slot="${next}"]`)?.focus();
+  }
 
   const handleTouchStart = useCallback(
     (e: React.TouchEvent) => {
@@ -807,13 +876,14 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
             <button
               key={value}
               type="button"
+              aria-pressed={selected}
               onClick={() => setPaintAs(value)}
               style={style}
               className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-all ${
                 selected
                   ? isUnavailable
-                    ? "text-white ring-2 ring-offset-2 ring-slate-300"
-                    : `${bg} text-white ring-2 ring-offset-2 ring-slate-300`
+                    ? `${CHIP_TEXT_SELECTED} ring-2 ring-offset-2 ring-slate-300`
+                    : `${bg} ${CHIP_TEXT_SELECTED} ring-2 ring-offset-2 ring-slate-300`
                   : isUnavailable
                     ? "bg-slate-100 hover:bg-slate-200"
                     : `bg-slate-100 ${textUnselected} hover:bg-slate-200`
@@ -825,7 +895,7 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
         })}
         <span
           ref={scoringInfoRef}
-          className="relative inline-flex cursor-help group/info ml-4"
+          className="relative inline-flex cursor-help group/info ml-1 sm:ml-4"
           onMouseEnter={(e) => {
             const el = e.currentTarget;
             setScoringInfoVisible(true);
@@ -887,18 +957,19 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
 
       <div
         ref={inputGridRef}
-        className="overflow-x-auto"
+        className="overflow-x-auto scroll-pl-20"
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
+        onKeyDown={handleKeyDown}
+        role="group"
+        aria-label="Your availability. Use the arrow keys to move, Space to mark, and Shift with an arrow key to extend a mark."
       >
         <div
-          className="inline-grid gap-0 pt-4"
-        style={{
-          gridTemplateColumns: `${axis.hasDayOffsets ? 92 : 80}px repeat(${dates.length}, minmax(100px, 1fr))`,
-        }}
+          className="grid gap-0 pt-4"
+          style={gridColumns(axis, dates.length)}
       >
         <div className="sticky left-0 z-[5] bg-white" />
         {dates.map((date, idx) => (
@@ -906,7 +977,7 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
             key={date}
             className="text-center text-xs font-medium text-slate-600 pb-2 px-1"
           >
-            {axis.headers[idx]}
+            <DayHeader header={axis.headers[idx]} />
           </div>
         ))}
 
@@ -914,33 +985,39 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
           <Fragment key={hour}>
             <TimeAxisLabels axis={axis} hour={hour} hourIndex={hourIndex} />
             {[0, 1].map((half) =>
-              dates.map((date) => {
+              dates.map((date, dateIndex) => {
                 const slot = slotKey(date, hour, half);
                 const great = inGreat(slot);
                 const ifNeeded = inIfNeeded(slot);
                 const n = othersCount > 0 ? (othersCountBySlot.get(slot) ?? 0) : 0;
-                const overlayOpacity =
-                  othersCount > 0 && n > 0
-                    ? Math.min(0.15 + (n / othersCount) * 0.35, 0.5)
-                    : 0;
+                const header = axis.headers[dateIndex];
+                const time = axis.labels.get(`${hour}-${half}`);
+                const dayNote = !time?.dayOffset
+                  ? ""
+                  : time.dayOffset > 0
+                    ? " the next day"
+                    : " the previous day";
+                const mark = great ? "Great" : ifNeeded ? "If needed" : "Unavailable";
+                const othersNote =
+                  othersCount > 0 ? `, ${n} of ${othersCount} others available` : "";
 
                 return (
                   <div
                     key={slot}
                     data-slot={slot}
-                    className="relative h-8 border border-slate-200 cursor-pointer transition-colors overflow-hidden"
+                    role="button"
+                    tabIndex={slot === tabStop ? 0 : -1}
+                    aria-label={`${header.weekday} ${header.day}, ${time?.text}${dayNote}: ${mark}${othersNote}`}
+                    className="relative h-8 border border-slate-200 cursor-pointer transition-colors outline-none focus-visible:z-[4] focus-visible:ring-2 focus-visible:ring-violet-600"
+                    onFocus={() => setActiveSlot(slot)}
+                    onClick={(e) => {
+                      // Screen readers activate with a click that has no mouse press.
+                      if (e.detail === 0) applyMark([slot], getToggleMark(slot));
+                    }}
                     onMouseDown={() => handleMouseDown(slot)}
                     onMouseEnter={() => handleMouseEnter(slot)}
                   >
-                    {/* Others' availability overlay (underneath) */}
-                    {overlayOpacity > 0 && (
-                      <div
-                        className="absolute inset-0 bg-emerald-400 pointer-events-none"
-                        style={{ opacity: overlayOpacity }}
-                        aria-hidden
-                      />
-                    )}
-                    {/* Your selection on top */}
+                    {/* Your selection */}
                     <div
                       className={`absolute inset-0 border border-slate-200 transition-colors ${
                         great
@@ -955,6 +1032,14 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
                           : undefined
                       }
                     />
+                    {/* Others' availability: a bar as long as the share who can make it */}
+                    {n > 0 && (
+                      <div
+                        className="absolute left-0 bottom-0 h-1 bg-emerald-700 pointer-events-none"
+                        style={{ width: `${(n / othersCount) * 100}%` }}
+                        aria-hidden
+                      />
+                    )}
                   </div>
                 );
               })
@@ -966,7 +1051,7 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
       <DayOffsetNote axis={axis} />
       {othersCount > 0 && (
         <p className="mt-2 text-xs text-slate-500">
-          Shaded background shows when others are available.
+          Green bars show how many others are available. A full-width bar means all of them.
         </p>
       )}
     </div>

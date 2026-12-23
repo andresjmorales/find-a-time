@@ -37,6 +37,32 @@ function subscribeToCalendarDay(onStoreChange: () => void): () => void {
   };
 }
 
+const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+/**
+ * Same-size stand-in for the prerendered HTML. The page is static, so rendering
+ * a real month there would freeze it at build time.
+ */
+function DatePickerPlaceholder() {
+  return (
+    <div className="w-full max-w-sm" aria-hidden>
+      <div className="mb-4 py-1.5">&nbsp;</div>
+      <div className="grid grid-cols-7 gap-1 text-center text-sm">
+        {WEEKDAYS.map((day) => (
+          <div key={day} className="font-medium text-gray-500 py-1">
+            {day}
+          </div>
+        ))}
+        {Array.from({ length: 35 }).map((_, i) => (
+          <div key={i} className="py-2">
+            &nbsp;
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function DatePicker({
   selectedDates,
   onDatesChange,
@@ -48,8 +74,14 @@ export default function DatePicker({
     getTodayStr,
     () => ""
   );
-  const [viewYear, setViewYear] = useState(() => new Date().getFullYear());
-  const [viewMonth, setViewMonth] = useState(() => new Date().getMonth());
+  /** Month being viewed ("YYYY-MM"), once the user has interacted; until then it follows the dates. */
+  const [pinnedMonth, setPinnedMonth] = useState<string | null>(null);
+
+  if (!todayStr) return <DatePickerPlaceholder />;
+
+  const viewKey = pinnedMonth ?? (selectedDates[0] ?? todayStr).slice(0, 7);
+  const viewYear = Number(viewKey.slice(0, 4));
+  const viewMonth = Number(viewKey.slice(5, 7)) - 1;
 
   const daysInMonth = getDaysInMonth(viewYear, viewMonth);
   const firstDay = getFirstDayOfMonth(viewYear, viewMonth);
@@ -60,6 +92,8 @@ export default function DatePicker({
   });
 
   function toggleDate(dateStr: string) {
+    // Deselecting the first date shouldn't make the calendar jump to another month.
+    setPinnedMonth(viewKey);
     if (selectedDates.includes(dateStr)) {
       onDatesChange(selectedDates.filter((d) => d !== dateStr));
     } else if (maxDates == null || selectedDates.length < maxDates) {
@@ -68,22 +102,9 @@ export default function DatePicker({
     }
   }
 
-  function prevMonth() {
-    if (viewMonth === 0) {
-      setViewMonth(11);
-      setViewYear(viewYear - 1);
-    } else {
-      setViewMonth(viewMonth - 1);
-    }
-  }
-
-  function nextMonth() {
-    if (viewMonth === 11) {
-      setViewMonth(0);
-      setViewYear(viewYear + 1);
-    } else {
-      setViewMonth(viewMonth + 1);
-    }
+  function shiftMonth(delta: number) {
+    const d = new Date(viewYear, viewMonth + delta, 1);
+    setPinnedMonth(formatDate(d.getFullYear(), d.getMonth(), 1).slice(0, 7));
   }
 
   return (
@@ -91,7 +112,7 @@ export default function DatePicker({
       <div className="flex items-center justify-between mb-4">
         <button
           type="button"
-          onClick={prevMonth}
+          onClick={() => shiftMonth(-1)}
           aria-label="Previous month"
           className="p-2 hover:bg-gray-100 rounded-lg text-gray-600 transition-colors"
         >
@@ -102,7 +123,7 @@ export default function DatePicker({
         <h3 className="font-semibold text-gray-800">{monthName}</h3>
         <button
           type="button"
-          onClick={nextMonth}
+          onClick={() => shiftMonth(1)}
           aria-label="Next month"
           className="p-2 hover:bg-gray-100 rounded-lg text-gray-600 transition-colors"
         >
@@ -113,7 +134,7 @@ export default function DatePicker({
       </div>
 
       <div className="grid grid-cols-7 gap-1 text-center text-sm">
-        {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((day) => (
+        {WEEKDAYS.map((day) => (
           <div key={day} className="font-medium text-gray-500 py-1">
             {day}
           </div>
@@ -127,7 +148,7 @@ export default function DatePicker({
           const day = i + 1;
           const dateStr = formatDate(viewYear, viewMonth, day);
           const isSelected = selectedDates.includes(dateStr);
-          const isPast = todayStr !== "" && dateStr < todayStr;
+          const isPast = dateStr < todayStr;
 
           return (
             <button
@@ -140,7 +161,7 @@ export default function DatePicker({
                 py-2 rounded-lg text-sm font-medium transition-all
                 ${isPast ? "text-gray-300 cursor-not-allowed" : "cursor-pointer hover:bg-emerald-50"}
                 ${isSelected ? "bg-emerald-500 text-white hover:bg-emerald-600" : ""}
-                ${todayStr && dateStr === todayStr && !isSelected ? "ring-2 ring-emerald-300" : ""}
+                ${dateStr === todayStr && !isSelected ? "ring-2 ring-emerald-300" : ""}
               `}
               style={isSelected ? { backgroundColor: "#10b981", color: "#fff" } : undefined}
             >

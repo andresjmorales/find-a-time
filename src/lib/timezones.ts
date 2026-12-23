@@ -78,9 +78,23 @@ export function getSlotUtcDate(
   return zonedDateTimeToUtc(dateStr, hour, minute, eventTimezone);
 }
 
+/** "9 AM", "9:30 AM": minutes are shown only when they aren't :00. */
+function formatClockTime(date: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone,
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  const minute = get("minute");
+  return `${get("hour")}${minute === "00" ? "" : `:${minute}`} ${get("dayPeriod").toUpperCase()}`;
+}
+
 /**
  * Format a slot (date, hour, half) in event TZ for display in viewer TZ.
- * Returns e.g. "9 AM" in the viewer's timezone.
+ * Zones offset by 30/45 minutes (e.g. India, Nepal) turn on-the-hour slots into
+ * "10:30 PM", so minutes come from the converted time, not from `half`.
  */
 export function formatSlotTimeInTimezone(
   dateStr: string,
@@ -89,76 +103,10 @@ export function formatSlotTimeInTimezone(
   eventTimezone: string,
   viewerTimezone: string
 ): string {
-  const utcDate = getSlotUtcDate(dateStr, hour, half, eventTimezone);
-  const formatter = new Intl.DateTimeFormat("en", {
-    timeZone: viewerTimezone,
-    hour: "numeric",
-    minute: half === 1 ? "2-digit" : undefined,
-    hour12: true,
-  });
-  let s = formatter.format(utcDate);
-  if (half === 0 && s.includes(":00")) s = s.replace(/:00\s*/, " ");
-  return s.replace(/\s*AM$/i, " AM").replace(/\s*PM$/i, " PM");
-}
-
-/**
- * Format a slot (e.g. "2025-03-15T14:00") for display in viewer's timezone with day of week.
- * Slot is interpreted in eventTimezone. Returns e.g. "Sat, Mar 15 @ 2:00 PM".
- */
-export function formatSlotLabelInTimezone(
-  slot: string,
-  eventTimezone: string,
-  viewerTimezone: string
-): string {
-  const [dateStr, timePart] = slot.split("T");
-  const [hourStr, minuteStr] = (timePart ?? "00:00").split(":");
-  const hour = parseInt(hourStr, 10);
-  const minute = parseInt(minuteStr, 10) || 0;
-  const half = minute >= 30 ? 1 : 0;
-  const utcDate = getSlotUtcDate(dateStr, hour, half, eventTimezone);
-  const dateFormatter = new Intl.DateTimeFormat("en", {
-    timeZone: viewerTimezone,
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
-  const timeFormatter = new Intl.DateTimeFormat("en", {
-    timeZone: viewerTimezone,
-    hour: "numeric",
-    minute: minute >= 30 ? "2-digit" : undefined,
-    hour12: true,
-  });
-  let timeStr = timeFormatter.format(utcDate);
-  if (minute < 30 && timeStr.includes(":00")) timeStr = timeStr.replace(/:00\s*/, " ");
-  timeStr = timeStr.replace(/\s*AM$/i, " AM").replace(/\s*PM$/i, " PM");
-  return `${dateFormatter.format(utcDate)} @ ${timeStr}`;
-}
-
-/**
- * Format a slot's time in a specific timezone with abbreviation (e.g. "10:00 AM CST").
- * Slot is interpreted in eventTimezone; displayTz is the timezone to format in (usually same as event for "ground truth").
- */
-export function formatSlotTimeWithAbbrev(
-  slot: string,
-  eventTimezone: string,
-  displayTimezone: string
-): string {
-  const [dateStr, timePart] = slot.split("T");
-  const [hourStr, minuteStr] = (timePart ?? "00:00").split(":");
-  const hour = parseInt(hourStr, 10);
-  const minute = parseInt(minuteStr, 10) || 0;
-  const half = minute >= 30 ? 1 : 0;
-  const utcDate = getSlotUtcDate(dateStr, hour, half, eventTimezone);
-  const timeFormatter = new Intl.DateTimeFormat("en", {
-    timeZone: displayTimezone,
-    hour: "numeric",
-    minute: minute >= 30 ? "2-digit" : undefined,
-    hour12: true,
-  });
-  let timeStr = timeFormatter.format(utcDate);
-  if (minute < 30 && timeStr.includes(":00")) timeStr = timeStr.replace(/:00\s*/, " ");
-  timeStr = timeStr.replace(/\s*AM$/i, " AM").replace(/\s*PM$/i, " PM");
-  return `${timeStr} ${getTimezoneShortName(displayTimezone)}`;
+  return formatClockTime(
+    getSlotUtcDate(dateStr, hour, half, eventTimezone),
+    viewerTimezone
+  );
 }
 
 /** Curated list: major US (Pacific, Mountain, Central, Eastern, Alaska, Hawaii) + 12 common global timezones. */
@@ -181,6 +129,24 @@ export function getTimezoneOptions(currentTimezone?: string): TimezoneOption[] {
   return base;
 }
 
+/** UTC start and end of a run of slots; it ends 30 min after `lastSlot` starts. */
+export function slotRangeToUtc(
+  firstSlot: string,
+  lastSlot: string,
+  eventTimezone: string
+): { start: Date; end: Date } {
+  const toUtc = (slot: string) => {
+    const [dateStr, timePart] = slot.split("T");
+    const [hourStr, minuteStr] = (timePart ?? "00:00").split(":");
+    const half = (parseInt(minuteStr, 10) || 0) >= 30 ? 1 : 0;
+    return getSlotUtcDate(dateStr, parseInt(hourStr, 10), half, eventTimezone);
+  };
+  return {
+    start: toUtc(firstSlot),
+    end: new Date(toUtc(lastSlot).getTime() + 30 * 60 * 1000),
+  };
+}
+
 /**
  * Label for a run of consecutive slots, e.g. "Mon, Dec 14 @ 9 AM – 10:30 AM".
  * `firstSlot`/`lastSlot` are slot keys in eventTimezone; the range ends 30 min
@@ -194,31 +160,12 @@ export function formatSlotRangeLabel(
 ): string {
   const srcTz = eventTimezone || "UTC";
   const dstTz = eventTimezone ? displayTimezone || eventTimezone : "UTC";
-  const toUtc = (slot: string) => {
-    const [dateStr, timePart] = slot.split("T");
-    const [hourStr, minuteStr] = (timePart ?? "00:00").split(":");
-    const half = (parseInt(minuteStr, 10) || 0) >= 30 ? 1 : 0;
-    return getSlotUtcDate(dateStr, parseInt(hourStr, 10), half, srcTz);
-  };
-  const start = toUtc(firstSlot);
-  const end = new Date(toUtc(lastSlot).getTime() + 30 * 60 * 1000);
+  const { start, end } = slotRangeToUtc(firstSlot, lastSlot, srcTz);
   const dateFormatter = new Intl.DateTimeFormat("en", {
     timeZone: dstTz,
     weekday: "short",
     month: "short",
     day: "numeric",
   });
-  const formatTime = (d: Date) => {
-    const parts = new Intl.DateTimeFormat("en", {
-      timeZone: dstTz,
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-    }).formatToParts(d);
-    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-    const minute = get("minute");
-    const period = get("dayPeriod").toUpperCase();
-    return `${get("hour")}${minute === "00" ? "" : `:${minute}`} ${period}`;
-  };
-  return `${dateFormatter.format(start)} @ ${formatTime(start)} – ${formatTime(end)}`;
+  return `${dateFormatter.format(start)} @ ${formatClockTime(start, dstTz)} – ${formatClockTime(end, dstTz)}`;
 }
