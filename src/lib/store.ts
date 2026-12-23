@@ -245,84 +245,68 @@ export async function getEvent(
   return Object.hasOwn(events, id) ? events[id] : null;
 }
 
-function applyAvailability(
-  event: EventWithAvailability,
-  participantName: string,
-  slots: string[],
-  slotsIfNeeded: string[],
-  timezone?: string,
-  otherAvailabilityNote?: string,
-  replaceExisting = true
-): EventWithAvailability {
-  const isNewParticipant = !event.availability.some((a) =>
-    sameParticipant(a.participantName, participantName)
-  );
-  if (!isNewParticipant && !replaceExisting) {
-    throw new NameTakenError();
-  }
-  if (isNewParticipant && event.availability.length >= MAX_PARTICIPANTS) {
-    throw new TooManyParticipantsError();
-  }
-
-  const entry: Availability = {
-    participantName,
-    timezone,
-    slots,
-    slotsIfNeeded: slotsIfNeeded.length ? slotsIfNeeded : undefined,
-    otherAvailabilityNote: otherAvailabilityNote?.trim() || undefined,
-  };
-
-  return {
-    ...event,
-    availability: [
-      ...event.availability.filter(
-        (a) => !sameParticipant(a.participantName, participantName)
-      ),
-      entry,
-    ],
-  };
-}
-
-export async function addAvailability(
-  eventId: string,
-  participantName: string,
-  slots: string[],
-  slotsIfNeeded: string[] = [],
-  timezone?: string,
-  otherAvailabilityNote?: string,
-  replaceExisting = true
+/** Read-modify-write one event. Returns null if it doesn't exist. */
+async function updateEvent(
+  id: string,
+  update: (event: EventWithAvailability) => EventWithAvailability
 ): Promise<EventWithAvailability | null> {
   if (hasRedisConfig()) {
-    return withEventLock(eventId, async () => {
-      const event = await readEventRedis(eventId);
+    return withEventLock(id, async () => {
+      const event = await readEventRedis(id);
       if (!event) return null;
-      const updated = applyAvailability(
-        event,
-        participantName,
-        slots,
-        slotsIfNeeded,
-        timezone,
-        otherAvailabilityNote,
-        replaceExisting
-      );
+      const updated = update(event);
       await writeEventRedis(updated);
       return updated;
     });
   }
 
   const events = readEventsSync();
-  if (!Object.hasOwn(events, eventId)) return null;
-  const event = events[eventId];
-  const updated = applyAvailability(
-    event,
-    participantName,
-    slots,
-    slotsIfNeeded,
-    timezone,
-    otherAvailabilityNote,
-    replaceExisting
-  );
-  events[eventId] = updated;
+  if (!Object.hasOwn(events, id)) return null;
+  const updated = update(events[id]);
+  events[id] = updated;
   writeEventsSync(events);
   return updated;
+}
+
+export interface SaveAvailabilityOptions {
+  /** Replace an existing response with the same name instead of throwing NameTakenError. */
+  replaceExisting?: boolean;
+  /** Name this response was saved under before; that entry is removed (rename). */
+  previousName?: string;
+}
+
+export async function saveAvailability(
+  eventId: string,
+  entry: Availability,
+  { replaceExisting = true, previousName }: SaveAvailabilityOptions = {}
+): Promise<EventWithAvailability | null> {
+  return updateEvent(eventId, (event) => {
+    const renaming =
+      !!previousName && !sameParticipant(previousName, entry.participantName);
+    const existing = renaming
+      ? event.availability.filter(
+          (a) => !sameParticipant(a.participantName, previousName)
+        )
+      : event.availability;
+    const others = existing.filter(
+      (a) => !sameParticipant(a.participantName, entry.participantName)
+    );
+    const nameTaken = others.length < existing.length;
+    if (nameTaken && !replaceExisting) throw new NameTakenError();
+    if (others.length >= MAX_PARTICIPANTS) throw new TooManyParticipantsError();
+    return { ...event, availability: [...others, entry] };
+  });
+}
+
+/** Remove a response by name. Removing one that's already gone is not an error. */
+export async function deleteAvailability(
+  eventId: string,
+  participantName: string
+): Promise<EventWithAvailability | null> {
+  return updateEvent(eventId, (event) => ({
+    ...event,
+    availability: event.availability.filter(
+      (a) => !sameParticipant(a.participantName, participantName)
+    ),
+  }));
 }

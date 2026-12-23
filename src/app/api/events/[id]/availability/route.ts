@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   NameTakenError,
   TooManyParticipantsError,
-  addAvailability,
   getEvent,
+  saveAvailability,
 } from "@/lib/store";
 import {
   MAX_OTHER_NOTE_LENGTH,
@@ -39,6 +39,10 @@ export async function POST(
 
   const participantName = normalizeParticipantName(
     typeof body.participantName === "string" ? body.participantName : ""
+  );
+  // Set when someone edits their response and changes their name.
+  const previousName = normalizeParticipantName(
+    typeof body.previousName === "string" ? body.previousName : ""
   );
   const timezone =
     typeof body.timezone === "string" && body.timezone.trim()
@@ -109,15 +113,21 @@ export async function POST(
       ? []
       : filterValidSlots(ifNeededRaw, validSlots).filter((s) => !slots.includes(s));
 
-    const updated = await addAvailability(
+    const updated = await saveAvailability(
       id,
-      participantName,
-      slots,
-      ifNeeded,
-      timezone,
-      otherAvailabilityNote,
-      // Older clients didn't send this; they always replaced.
-      body.replaceExisting === undefined ? true : body.replaceExisting === true
+      {
+        participantName,
+        timezone,
+        slots,
+        slotsIfNeeded: ifNeeded.length ? ifNeeded : undefined,
+        otherAvailabilityNote: otherAvailabilityNote || undefined,
+      },
+      {
+        // Older clients didn't send this; they always replaced.
+        replaceExisting:
+          body.replaceExisting === undefined ? true : body.replaceExisting === true,
+        previousName: previousName || undefined,
+      }
     );
     if (!updated) {
       return NextResponse.json({ error: "Event not found" }, { status: 404 });

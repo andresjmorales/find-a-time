@@ -11,6 +11,7 @@ import { getSlotScoreValue, DEFAULT_IF_NEEDED_WEIGHT } from "@/lib/scoring";
 import {
   formatHourLabel,
   isEventExpired,
+  isValidTimeZone,
   sameParticipant,
   shouldHideResults,
 } from "@/lib/eventTime";
@@ -210,13 +211,13 @@ export default function EventPage() {
   const [tab, setTab] = useState<"respond" | "results">("respond");
   const [filterByParticipant, setFilterByParticipant] = useState<string | null>(null);
 
-  // When event loads and is expired or results hidden, default to results tab
+  // Expired polls can't take responses, so open them on the results tab.
   useEffect(() => {
     if (!event) return;
-    if (isEventExpired(event) || shouldHideResults(event)) setTab("results");
+    if (isEventExpired(event)) setTab("results");
     // Intentionally key off event identity/options, not the whole object (availability updates shouldn't flip tabs).
   // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
-  }, [event?.id, event?.expiresAt, event?.hideResultsUntilExpiration, event?.eventTimezone]);
+  }, [event?.id, event?.expiresAt, event?.eventTimezone]);
   const timezoneOptions = useMemo(() => {
     const opts = getTimezoneOptions(timezone);
     if (!timezone) return [{ value: "", label: "Your time zone…" }, ...opts];
@@ -303,7 +304,8 @@ export default function EventPage() {
   useEffect(() => {
     const tzFromUrl = searchParams.get("tz");
     const chosen = tzFromUrl?.trim();
-    setTimezone(chosen || getDefaultTimezone());
+    // The param is user-editable; an unknown zone would make date formatting throw.
+    setTimezone(chosen && isValidTimeZone(chosen) ? chosen : getDefaultTimezone());
     if (chosen) {
       const next = new URLSearchParams(searchParams);
       next.delete("tz");
@@ -340,6 +342,20 @@ export default function EventPage() {
   const isReplacingOwn =
     !!replacingName && !!trimmedName && sameParticipant(replacingName, trimmedName);
 
+  /** Editing an existing response, but the name was changed: the old entry gets renamed. */
+  const isRenaming = !!replacingName && !!trimmedName && !isReplacingOwn;
+
+  function resetForm() {
+    setParticipantName("");
+    setOtherAvailabilityNote("");
+    setSlotsGreat([]);
+    setSlotsIfNeeded([]);
+    setReplacingName(null);
+    setNameConflict(null);
+    setConfirmEmpty(false);
+    setError("");
+  }
+
   async function handleSubmit(forceReplace = false) {
     if (!trimmedName) {
       setError("Please enter your name");
@@ -370,6 +386,7 @@ export default function EventPage() {
           otherAvailabilityNote: otherAvailabilityNote.trim() || undefined,
           // The user was shown "this will replace X's response" (or it's their own).
           replaceExisting: forceReplace || isReplacingOwn || !!existingMatch,
+          previousName: isRenaming ? replacingName : undefined,
         }),
       });
 
@@ -393,9 +410,12 @@ export default function EventPage() {
       writeMyName(id, trimmedName);
       setReplacingName(trimmedName);
       setConfirmEmpty(false);
-      setEvent(data as EventWithAvailability);
+      const updated = data as EventWithAvailability;
+      setEvent(updated);
       setSubmitted(true);
-      setTab("results");
+      // With hidden results there's nothing to see there; the respond tab shows
+      // the "Availability submitted" confirmation instead.
+      if (!updated.resultsHidden) setTab("results");
     } catch {
       setError("Couldn't reach the server. Check your connection and try again.");
     } finally {
@@ -563,12 +583,7 @@ export default function EventPage() {
                 <button
                   onClick={() => {
                     setSubmitted(false);
-                    setParticipantName("");
-                    setOtherAvailabilityNote("");
-                    setSlotsGreat([]);
-                    setSlotsIfNeeded([]);
-                    setReplacingName(null);
-                    setNameConflict(null);
+                    resetForm();
                   }}
                   className="text-violet-600 hover:underline text-sm"
                 >
@@ -578,9 +593,22 @@ export default function EventPage() {
             </div>
           ) : (
             <>
-              {isReplacingOwn && (
+              {replacingName && (
                 <p className="text-sm text-violet-800 mb-4 rounded-lg bg-violet-50 border border-violet-200 px-3 py-2">
-                  {event.resultsHidden ? (
+                  {isRenaming ? (
+                    <>
+                      Submitting will rename <strong>{replacingName}</strong>&apos;s response
+                      to <strong>{trimmedName}</strong>.{" "}
+                      <button
+                        type="button"
+                        onClick={() => setReplacingName(null)}
+                        className="font-medium underline hover:text-violet-900"
+                      >
+                        Keep both instead
+                      </button>{" "}
+                      or
+                    </>
+                  ) : event.resultsHidden ? (
                     <>
                       You already responded as <strong>{replacingName}</strong>. Submitting
                       again will replace your previous answers.
@@ -593,16 +621,10 @@ export default function EventPage() {
                   )}{" "}
                   <button
                     type="button"
-                    onClick={() => {
-                      setParticipantName("");
-                      setOtherAvailabilityNote("");
-                      setSlotsGreat([]);
-                      setSlotsIfNeeded([]);
-                      setReplacingName(null);
-                    }}
+                    onClick={resetForm}
                     className="font-medium underline hover:text-violet-900"
                   >
-                    Start a new response
+                    {isRenaming ? "start a new response" : "Start a new response"}
                   </button>
                 </p>
               )}
@@ -744,10 +766,7 @@ export default function EventPage() {
                     different name, or{" "}
                     <button
                       type="button"
-                      onClick={() => {
-                        setReplacingName(trimmedName);
-                        handleSubmit(true);
-                      }}
+                      onClick={() => handleSubmit(true)}
                       className="font-medium underline hover:text-amber-900"
                     >
                       replace their response
@@ -775,7 +794,7 @@ export default function EventPage() {
                   ? "Submitting…"
                   : confirmEmpty
                     ? "Submit anyway"
-                    : isReplacingOwn
+                    : replacingName
                       ? "Update my availability"
                       : "Submit availability"}
               </button>

@@ -32,7 +32,7 @@ function getDefaultDates(): string[] {
 
 function getCreatorTimezone(): string {
   if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   }
   return "UTC";
 }
@@ -97,9 +97,10 @@ export default function Home() {
   );
 
   const creatorTimezoneOptions = useMemo(() => {
-    const opts = getTimezoneOptions(selectedTimezone);
-    if (!selectedTimezone) return [{ value: "", label: "Your time zone…" }, ...opts];
-    return opts;
+    // Empty only while prerendering/hydrating. Labels like "PST" depend on the
+    // date and the runtime's locale data, so they must not be baked into the HTML.
+    if (!selectedTimezone) return [{ value: "", label: "Your time zone…" }];
+    return getTimezoneOptions(selectedTimezone);
   }, [selectedTimezone]);
 
   async function handleFindATime() {

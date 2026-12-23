@@ -73,6 +73,38 @@ function slotKey(date: string, hour: number, half: number): string {
   return `${date}T${String(hour).padStart(2, "0")}:${half === 0 ? "00" : "30"}`;
 }
 
+/** Grid position of a slot: column = date index, row = half-hours since startHour. */
+function slotPosition(slot: string, dates: string[], startHour: number) {
+  const [date, time] = slot.split("T");
+  const [h, m] = time.split(":").map(Number);
+  return { col: dates.indexOf(date), row: (h - startHour) * 2 + (m >= 30 ? 1 : 0) };
+}
+
+function slotAt(col: number, row: number, dates: string[], startHour: number): string {
+  return slotKey(dates[col], startHour + Math.floor(row / 2), row % 2);
+}
+
+/** Slots on the straight line between two cells, excluding the first. */
+function slotsOnLine(
+  from: string,
+  to: string,
+  dates: string[],
+  startHour: number
+): string[] {
+  const a = slotPosition(from, dates, startHour);
+  const b = slotPosition(to, dates, startHour);
+  const steps = Math.max(Math.abs(b.col - a.col), Math.abs(b.row - a.row));
+  return Array.from({ length: steps }, (_, i) => {
+    const t = (i + 1) / steps;
+    return slotAt(
+      Math.round(a.col + (b.col - a.col) * t),
+      Math.round(a.row + (b.row - a.row) * t),
+      dates,
+      startHour
+    );
+  });
+}
+
 interface TimeAxis {
   hours: number[];
   /** True when row labels are converted to the viewer's timezone (half-hour labels). */
@@ -514,9 +546,10 @@ function AvailabilityGridView(props: GroupAvailabilityGridProps) {
 
 function AvailabilityGridInput(props: AvailabilityGridInputProps) {
   const { dates, startHour, endHour } = props;
-  const [isDragging, setIsDragging] = useState(false);
   const [paintAs, setPaintAs] = useState<SlotMark>("great");
   const dragApplyRef = useRef<SlotMark>("great");
+  /** Last cell painted by the drag in progress; null when not dragging. */
+  const dragLastSlotRef = useRef<string | null>(null);
 
   // Input mode: scoring info tooltip (portal, viewport-aware)
   const scoringInfoRef = useRef<HTMLElement>(null);
@@ -648,85 +681,57 @@ function AvailabilityGridInput(props: AvailabilityGridInputProps) {
     return map;
   }, [others]);
 
+  const applyMark = useCallback(
+    (slots: string[], mark: SlotMark) => {
+      const touched = new Set(slots);
+      const great = slotsGreatRef.current.filter((s) => !touched.has(s));
+      const ifNeeded = slotsIfNeededRef.current.filter((s) => !touched.has(s));
+      if (mark === "great") great.push(...touched);
+      if (mark === "ifNeeded") ifNeeded.push(...touched);
+      emitSlots(great, ifNeeded);
+    },
+    [emitSlots]
+  );
+
+  /** What marking `slot` should do: apply the current mark, or erase it if already there. */
+  const getToggleMark = useCallback(
+    (slot: string): SlotMark => {
+      const already =
+        (paintAs === "great" && slotsGreatRef.current.includes(slot)) ||
+        (paintAs === "ifNeeded" && slotsIfNeededRef.current.includes(slot));
+      return already ? "unavailable" : paintAs;
+    },
+    [paintAs]
+  );
+
   const handleMouseDown = useCallback(
     (slot: string) => {
       if (didTouchPaintRef.current) {
         didTouchPaintRef.current = false;
         return;
       }
-      setIsDragging(true);
-
-      const great = slotsGreatRef.current;
-      const ifNeeded = slotsIfNeededRef.current;
-      const inGreat = great.includes(slot);
-      const inIfNeeded = ifNeeded.includes(slot);
-
       // Starting a drag on a cell that already has this mark toggles it off,
       // and the rest of the drag erases too (like most scheduling grids).
-      const startsOnSameMark =
-        (paintAs === "great" && inGreat) || (paintAs === "ifNeeded" && inIfNeeded);
-      dragApplyRef.current = startsOnSameMark ? "unavailable" : paintAs;
-
-      if (paintAs === "unavailable") {
-        emitSlots(
-          great.filter((s) => s !== slot),
-          ifNeeded.filter((s) => s !== slot)
-        );
-        return;
-      }
-      if (paintAs === "great") {
-        emitSlots(
-          inGreat ? great.filter((s) => s !== slot) : [...great.filter((s) => s !== slot), slot],
-          ifNeeded.filter((s) => s !== slot)
-        );
-        return;
-      }
-      // ifNeeded
-      emitSlots(
-        great.filter((s) => s !== slot),
-        inIfNeeded
-          ? ifNeeded.filter((s) => s !== slot)
-          : [...ifNeeded.filter((s) => s !== slot), slot]
-      );
+      dragApplyRef.current = getToggleMark(slot);
+      dragLastSlotRef.current = slot;
+      applyMark([slot], dragApplyRef.current);
     },
-    [paintAs, emitSlots]
+    [applyMark, getToggleMark]
   );
 
   const handleMouseEnter = useCallback(
     (slot: string) => {
-      if (!isDragging) return;
-      const mark = dragApplyRef.current;
-      const great = slotsGreatRef.current;
-      const ifNeeded = slotsIfNeededRef.current;
-
-      if (mark === "unavailable") {
-        emitSlots(
-          great.filter((s) => s !== slot),
-          ifNeeded.filter((s) => s !== slot)
-        );
-        return;
-      }
-      if (mark === "great") {
-        if (!great.includes(slot)) {
-          emitSlots(
-            [...great, slot],
-            ifNeeded.filter((s) => s !== slot)
-          );
-        }
-        return;
-      }
-      if (!ifNeeded.includes(slot)) {
-        emitSlots(
-          great.filter((s) => s !== slot),
-          [...ifNeeded, slot]
-        );
-      }
+      const from = dragLastSlotRef.current;
+      if (!from) return;
+      dragLastSlotRef.current = slot;
+      // Pointer events are sampled, so a fast drag jumps over cells: fill the line between.
+      applyMark(slotsOnLine(from, slot, dates, startHour), dragApplyRef.current);
     },
-    [isDragging, emitSlots]
+    [applyMark, dates, startHour]
   );
 
   const handleMouseUp = useCallback(() => {
-    setIsDragging(false);
+    dragLastSlotRef.current = null;
   }, []);
 
   useEffect(() => {
