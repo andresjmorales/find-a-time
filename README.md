@@ -46,10 +46,10 @@ A lightweight scheduling poll: pick dates and hours, share the event URL, and re
 
 3. **Respondents add availability**  
    - Open the link → **Add your availability** tab: your time zone is detected (or pre-filled if you just created the event and chose one). Change it in the dropdown if needed, then click or drag on the grid (or use the arrow keys and Space) to mark slots as **Great** (green), **If needed** (yellow), or **Unavailable** (red). Optional free-text “Other availability” for times that don’t fit the grid. Name field sits just above **Submit availability**.  
-   - Coming back to the link later pre-loads your previous answers so you can edit them. If you type a name someone else already used, you’re warned before replacing their response.
+   - Coming back to the link later pre-loads your previous answers so you can edit, rename, or delete them. If you type a name someone else already used, you’re warned before replacing their response.
 
 4. **View results**  
-   - **Group results** tab: heatmap of who’s available when (darkest = works for everyone), plus **Top 3 suggested times** (scored by “Great” and “If needed” with configurable weight; back-to-back half-hours with the same people are merged into one range). Optional notes and “If needed” responses are summarized. Results refresh automatically while the page is open.
+   - **Group results** tab: heatmap of who’s available when (darkest = works for everyone), plus **Top 3 suggested times** (scored by “Great” and “If needed” with configurable weight; back-to-back half-hours with the same people are merged into one range). Each suggestion names who can’t make it and can be added to Google Calendar or downloaded as an `.ics` file. Optional notes and “If needed” responses are summarized. Results refresh automatically while the page is open.
 
 ## Screenshots on mobile browser
 
@@ -63,6 +63,7 @@ A lightweight scheduling poll: pick dates and hours, share the event URL, and re
 - **Event options:** dates (3 days by default), hours, timezone dropdown (pre-filled on availability screen when coming from creation), event name, optional expiration.  
 - **Respondent experience:** grid in event timezone; Great / If needed / Unavailable; optional “If needed” and configurable weight in scoring; optional free-text availability.  
 - **Results:** group availability grid, top 3 time ranges, optional “hide results until expiration” (enforced server-side: responses aren’t sent to browsers until the poll closes).  
+- **Recent polls:** the home page links back to polls you’ve opened, saved only in your browser.  
 - **Time zones:** respondents see the grid in their own time zone; dates and “+1 day” markers adjust when times cross midnight.  
 - **Storage:** JSON file for local dev; **Upstash Redis** (or Vercel KV) in production. Polls are deleted automatically 90 days after their last date (or expiration date, if later) — see `EVENT_RETENTION_DAYS` in `src/lib/eventTime.ts`.
 

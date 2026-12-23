@@ -3,6 +3,7 @@
 import { useState, useMemo, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import DatePicker from "@/components/DatePicker";
+import RecentPolls from "@/components/RecentPolls";
 import { getTimezoneOptions } from "@/lib/timezones";
 import {
   MAX_EVENT_DATES,
@@ -358,6 +359,8 @@ export default function Home() {
           </div>
         )}
       </div>
+
+      <RecentPolls />
     </div>
   );
 }

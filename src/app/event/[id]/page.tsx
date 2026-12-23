@@ -3,7 +3,9 @@
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams, useRouter, usePathname } from "next/navigation";
+import AddToCalendar from "@/components/AddToCalendar";
 import AvailabilityGrid from "@/components/AvailabilityGrid";
+import { forgetPoll, rememberPoll } from "@/lib/recentPolls";
 import { Availability, EventWithAvailability } from "@/lib/types";
 import { getTimezoneOptions, getTimezoneShortName, formatSlotRangeLabel } from "@/lib/timezones";
 import { availabilityColors, getUnavailableTextUnselectedHex } from "@/lib/availabilityColors";
@@ -34,6 +36,14 @@ function writeMyName(eventId: string, name: string) {
     window.localStorage.setItem(myNameStorageKey(eventId), name);
   } catch {
     // Private mode / storage disabled: editing later just won't be pre-filled.
+  }
+}
+
+function clearMyName(eventId: string) {
+  try {
+    window.localStorage.removeItem(myNameStorageKey(eventId));
+  } catch {
+    // Storage disabled: nothing was saved.
   }
 }
 
@@ -73,13 +83,26 @@ function slotKey(date: string, hour: number, half: number): string {
   return `${date}T${String(hour).padStart(2, "0")}:${half === 0 ? "00" : "30"}`;
 }
 
+/** Name who can't make it, as long as the list stays short. */
+const MAX_MISSING_NAMES = 3;
+
+/** "everyone but Ana and Dev", or "" when nobody is missing or most people are. */
+function formatMissing(names: string[], availableCount: number): string {
+  if (names.length === 0 || names.length > MAX_MISSING_NAMES) return "";
+  if (names.length >= availableCount) return "";
+  return `everyone but ${new Intl.ListFormat("en").format(names)}`;
+}
+
 interface TopSlot {
   slot: string;
+  lastSlot: string;
   label: string;
   score: number;
   availableCount: number;
   great: number;
   totalParticipants: number;
+  /** People who aren't available for this range. */
+  missing: string[];
 }
 
 /**
@@ -98,6 +121,7 @@ function computeTopSlots(
   const totalParticipants = event.availability.length;
   const weight = disableIfNeeded ? 0 : (ifNeededWeight ?? DEFAULT_IF_NEEDED_WEIGHT);
   const people = event.availability.map((a) => ({
+    name: a.participantName,
     great: new Set(a.slots),
     ifNeeded: new Set(a.slotsIfNeeded ?? []),
   }));
@@ -169,6 +193,7 @@ function computeTopSlots(
 
   return ranges.slice(0, 3).map((r) => ({
     slot: r.first,
+    lastSlot: r.last,
     label: useViewerTz
       ? `${formatSlotRangeLabel(r.first, r.last, eventTz, viewerTimezone)} ${getTimezoneShortName(viewerTimezone!)} (${formatSlotRangeLabel(r.first, r.last, eventTz, eventTz).split(" @ ")[1]} ${getTimezoneShortName(eventTz!)})`
       : formatSlotRangeLabel(r.first, r.last, eventTz, eventTz),
@@ -176,6 +201,9 @@ function computeTopSlots(
     availableCount: r.availableCount,
     great: r.great,
     totalParticipants,
+    missing: people
+      .filter((p) => !p.great.has(r.first) && !p.ifNeeded.has(r.first))
+      .map((p) => p.name),
   }));
 }
 
@@ -206,6 +234,8 @@ export default function EventPage() {
   /** Set when the server refused because the name is taken and we couldn't warn ahead of time. */
   const [nameConflict, setNameConflict] = useState<string | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletedName, setDeletedName] = useState<string | null>(null);
   const prefillDoneRef = useRef(false);
 
   const [tab, setTab] = useState<"respond" | "results">("respond");
@@ -229,6 +259,7 @@ export default function EventPage() {
       const res = await fetch(`/api/events/${id}`, { cache: "no-store" });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
+        if (res.status === 404) forgetPoll(id);
         if (res.status === 503) {
           throw new Error(
             (data.error as string) ||
@@ -271,6 +302,13 @@ export default function EventPage() {
       if (interval !== undefined) window.clearInterval(interval);
     };
   }, [fetchEvent, tab]);
+
+  // List this poll under "Your recent polls" on the home page.
+  useEffect(() => {
+    if (event) rememberPoll(event);
+    // Once per visit; background refreshes don't change the name or dates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
+  }, [event?.id]);
 
   const loadResponse = useCallback((a: Availability) => {
     setParticipantName(a.participantName);
@@ -353,7 +391,35 @@ export default function EventPage() {
     setReplacingName(null);
     setNameConflict(null);
     setConfirmEmpty(false);
+    setConfirmDelete(false);
     setError("");
+  }
+
+  async function handleDelete() {
+    if (!replacingName) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/events/${id}/availability`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ participantName: replacingName }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError((data.error as string) || "Failed to delete the response. Please try again.");
+        return;
+      }
+      const myName = readMyName(id);
+      if (myName && sameParticipant(myName, replacingName)) clearMyName(id);
+      setEvent(data as EventWithAvailability);
+      setDeletedName(replacingName);
+      resetForm();
+    } catch {
+      setError("Couldn't reach the server. Check your connection and try again.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function handleSubmit(forceReplace = false) {
@@ -410,6 +476,8 @@ export default function EventPage() {
       writeMyName(id, trimmedName);
       setReplacingName(trimmedName);
       setConfirmEmpty(false);
+      setConfirmDelete(false);
+      setDeletedName(null);
       const updated = data as EventWithAvailability;
       setEvent(updated);
       setSubmitted(true);
@@ -471,6 +539,10 @@ export default function EventPage() {
 
   const isExpired = isEventExpired(event);
   const hideResults = event.resultsHidden || shouldHideResults(event);
+  // The filtered person may have been renamed or removed since.
+  const shownParticipant = event.availability.find(
+    (a) => a.participantName === filterByParticipant
+  );
   const responseCount = event.responseCount ?? event.availability.length;
 
   return (
@@ -593,6 +665,14 @@ export default function EventPage() {
             </div>
           ) : (
             <>
+              {deletedName && !replacingName && (
+                <p
+                  role="status"
+                  className="text-sm text-slate-600 mb-4 rounded-lg bg-slate-100 border border-slate-200 px-3 py-2"
+                >
+                  <strong>{deletedName}</strong>&apos;s response was deleted.
+                </p>
+              )}
               {replacingName && (
                 <p className="text-sm text-violet-800 mb-4 rounded-lg bg-violet-50 border border-violet-200 px-3 py-2">
                   {isRenaming ? (
@@ -626,6 +706,35 @@ export default function EventPage() {
                   >
                     {isRenaming ? "start a new response" : "Start a new response"}
                   </button>
+                  {" · "}
+                  {confirmDelete ? (
+                    <>
+                      Delete <strong>{replacingName}</strong>&apos;s response?{" "}
+                      <button
+                        type="button"
+                        onClick={handleDelete}
+                        disabled={submitting}
+                        className="font-medium text-red-700 underline hover:text-red-900 disabled:opacity-50"
+                      >
+                        Yes, delete
+                      </button>{" "}
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(false)}
+                        className="font-medium underline hover:text-violet-900"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(true)}
+                      className="font-medium underline hover:text-violet-900"
+                    >
+                      Delete this response
+                    </button>
+                  )}
                 </p>
               )}
               <div className="mb-4">
@@ -861,9 +970,9 @@ export default function EventPage() {
                 </p>
               </div>
 
-              {filterByParticipant && (
+              {shownParticipant && (
                 <p className="text-sm text-slate-600 mb-4 rounded-lg bg-slate-100 border border-slate-200 px-3 py-2">
-                  Showing just {filterByParticipant}&apos;s availability.{" "}
+                  Showing just {shownParticipant.participantName}&apos;s availability.{" "}
                   <button
                     type="button"
                     onClick={() => setFilterByParticipant(null)}
@@ -879,7 +988,7 @@ export default function EventPage() {
                   <h3 className="text-sm font-semibold text-slate-800 mb-2">
                     Recommended times
                   </h3>
-                  <ul className="space-y-1 text-sm text-slate-800">
+                  <ul className="space-y-2 text-sm text-slate-800">
                     {topSlots.map((slot, index) => (
                       <li key={slot.slot}>
                         <span className={index === 0 ? "font-semibold" : ""}>
@@ -888,7 +997,19 @@ export default function EventPage() {
                         <span className="text-slate-500">
                           ({slot.great === slot.availableCount && slot.availableCount > 0
                             ? `great for ${slot.availableCount}/${slot.totalParticipants}`
-                            : `works for ${slot.availableCount}/${slot.totalParticipants}`})
+                            : `works for ${slot.availableCount}/${slot.totalParticipants}`}
+                          {formatMissing(slot.missing, slot.availableCount)
+                            ? `, ${formatMissing(slot.missing, slot.availableCount)}`
+                            : ""})
+                        </span>{" "}
+                        <span className="whitespace-nowrap text-xs text-slate-500">
+                          <AddToCalendar
+                            title={event.name}
+                            firstSlot={slot.slot}
+                            lastSlot={slot.lastSlot}
+                            eventTimezone={event.eventTimezone}
+                            url={shareUrl}
+                          />
                         </span>
                       </li>
                     ))}
@@ -911,9 +1032,7 @@ export default function EventPage() {
                 eventTimezone={event.eventTimezone}
                 viewerTimezone={timezone}
                 availability={
-                  filterByParticipant
-                    ? event.availability.filter((a) => a.participantName === filterByParticipant)
-                    : event.availability
+                  shownParticipant ? [shownParticipant] : event.availability
                 }
                 mode="view"
                 disableIfNeeded={event.disableIfNeeded}

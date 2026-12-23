@@ -129,6 +129,24 @@ export function getTimezoneOptions(currentTimezone?: string): TimezoneOption[] {
   return base;
 }
 
+/** UTC start and end of a run of slots; it ends 30 min after `lastSlot` starts. */
+export function slotRangeToUtc(
+  firstSlot: string,
+  lastSlot: string,
+  eventTimezone: string
+): { start: Date; end: Date } {
+  const toUtc = (slot: string) => {
+    const [dateStr, timePart] = slot.split("T");
+    const [hourStr, minuteStr] = (timePart ?? "00:00").split(":");
+    const half = (parseInt(minuteStr, 10) || 0) >= 30 ? 1 : 0;
+    return getSlotUtcDate(dateStr, parseInt(hourStr, 10), half, eventTimezone);
+  };
+  return {
+    start: toUtc(firstSlot),
+    end: new Date(toUtc(lastSlot).getTime() + 30 * 60 * 1000),
+  };
+}
+
 /**
  * Label for a run of consecutive slots, e.g. "Mon, Dec 14 @ 9 AM – 10:30 AM".
  * `firstSlot`/`lastSlot` are slot keys in eventTimezone; the range ends 30 min
@@ -142,14 +160,7 @@ export function formatSlotRangeLabel(
 ): string {
   const srcTz = eventTimezone || "UTC";
   const dstTz = eventTimezone ? displayTimezone || eventTimezone : "UTC";
-  const toUtc = (slot: string) => {
-    const [dateStr, timePart] = slot.split("T");
-    const [hourStr, minuteStr] = (timePart ?? "00:00").split(":");
-    const half = (parseInt(minuteStr, 10) || 0) >= 30 ? 1 : 0;
-    return getSlotUtcDate(dateStr, parseInt(hourStr, 10), half, srcTz);
-  };
-  const start = toUtc(firstSlot);
-  const end = new Date(toUtc(lastSlot).getTime() + 30 * 60 * 1000);
+  const { start, end } = slotRangeToUtc(firstSlot, lastSlot, srcTz);
   const dateFormatter = new Intl.DateTimeFormat("en", {
     timeZone: dstTz,
     weekday: "short",

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   NameTakenError,
   TooManyParticipantsError,
+  deleteAvailability,
   getEvent,
   saveAvailability,
 } from "@/lib/store";
@@ -17,6 +18,19 @@ import {
   toPublicEvent,
   MAX_PARTICIPANTS,
 } from "@/lib/eventTime";
+
+function storageErrorResponse(err: unknown) {
+  if (err instanceof Error && err.message === "Could not acquire event lock") {
+    return NextResponse.json(
+      { error: "Too many simultaneous submissions. Please try again." },
+      { status: 503 }
+    );
+  }
+  return NextResponse.json(
+    { error: "Storage unavailable. Configure Upstash Redis for production." },
+    { status: 503 }
+  );
+}
 
 export async function POST(
   request: NextRequest,
@@ -152,16 +166,51 @@ export async function POST(
       );
     }
     console.error("Add availability failed:", err);
-    const message = err instanceof Error ? err.message : "";
-    if (message === "Could not acquire event lock") {
-      return NextResponse.json(
-        { error: "Too many simultaneous submissions. Please try again." },
-        { status: 503 }
-      );
+    return storageErrorResponse(err);
+  }
+}
+
+/** Remove a response. Like replacing one, this only takes the poll link and the name. */
+export async function DELETE(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  if (!isValidEventId(id)) {
+    return NextResponse.json({ error: "Event not found" }, { status: 404 });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const participantName = normalizeParticipantName(
+    typeof body.participantName === "string" ? body.participantName : ""
+  );
+  if (!participantName) {
+    return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+  }
+
+  try {
+    const event = await getEvent(id);
+    if (!event) {
+      return NextResponse.json({ error: "Event not found" }, { status: 404 });
     }
-    return NextResponse.json(
-      { error: "Storage unavailable. Configure Upstash Redis for production." },
-      { status: 503 }
-    );
+    if (isEventExpired(event)) {
+      return NextResponse.json({ error: "This survey has expired." }, { status: 410 });
+    }
+    const updated = await deleteAvailability(id, participantName);
+    if (!updated) {
+      return NextResponse.json({ error: "Event not found" }, { status: 404 });
+    }
+    return NextResponse.json(toPublicEvent(updated));
+  } catch (err) {
+    console.error("Delete availability failed:", err);
+    return storageErrorResponse(err);
   }
 }
