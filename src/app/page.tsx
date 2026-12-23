@@ -10,7 +10,11 @@ import {
   formatHourLabel,
 } from "@/lib/eventTime";
 
-/** Number of preset days selected by default: today plus the next 2 days (3 days total). */
+/** Hours preselected for a new poll. */
+const DEFAULT_START_HOUR = 9;
+const DEFAULT_END_HOUR = 17;
+
+/** Number of consecutive days selected by default, starting today (see getDefaultDates). */
 export const DEFAULT_PRESET_DAYS_COUNT = 3;
 
 /** Maximum number of dates the user can select (easy to change for future use cases). */
@@ -22,9 +26,11 @@ function formatLocalDate(d: Date): string {
 
 function getDefaultDates(): string[] {
   const dates: string[] = [];
-  const today = new Date();
+  const now = new Date();
+  // Once the default hours are over for today, start from tomorrow.
+  const offset = now.getHours() >= DEFAULT_END_HOUR ? 1 : 0;
   for (let i = 0; i < DEFAULT_PRESET_DAYS_COUNT; i++) {
-    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset + i);
     dates.push(formatLocalDate(d));
   }
   return dates;
@@ -42,15 +48,10 @@ function subscribeNoop(): () => void {
 }
 
 /** Stable snapshot for useSyncExternalStore (must not allocate a new array each read). */
-let cachedDefaultDatesDay = "";
 let cachedDefaultDates: string[] = [];
 function getDefaultDatesSnapshot(): string[] {
-  const today = formatLocalDate(new Date());
-  if (cachedDefaultDatesDay === today && cachedDefaultDates.length > 0) {
-    return cachedDefaultDates;
-  }
-  cachedDefaultDatesDay = today;
-  cachedDefaultDates = getDefaultDates();
+  const next = getDefaultDates();
+  if (next[0] !== cachedDefaultDates[0]) cachedDefaultDates = next;
   return cachedDefaultDates;
 }
 
@@ -77,8 +78,8 @@ export default function Home() {
   const [timezoneOverride, setTimezoneOverride] = useState<string | null>(null);
   const selectedTimezone = timezoneOverride ?? detectedTimezone;
 
-  const [startHour, setStartHour] = useState(9);
-  const [endHour, setEndHour] = useState(17);
+  const [startHour, setStartHour] = useState(DEFAULT_START_HOUR);
+  const [endHour, setEndHour] = useState(DEFAULT_END_HOUR);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);

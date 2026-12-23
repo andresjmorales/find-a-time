@@ -559,7 +559,7 @@ export default function EventPage() {
       </div>
 
       {tab === "respond" && !isExpired && (
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6">
           {submitted ? (
             <div className="text-center py-8">
               <div className="text-4xl mb-3">✓</div>
@@ -804,7 +804,7 @@ export default function EventPage() {
       )}
 
       {tab === "results" && (
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6">
           {hideResults ? (
             <div className="text-center py-8 text-slate-500">
               <p>

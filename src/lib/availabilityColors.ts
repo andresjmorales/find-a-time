@@ -9,8 +9,8 @@ export const UNAVAILABLE_HEX = "#ffbfc0";
 /** Opacity for unavailable grid cells (0–1). */
 export const UNAVAILABLE_GRID_OPACITY = 0.7;
 
-/** How much to blend toward deeper red/pink for unselected chip text (0–1). 0.25 = 25% more vibrant. */
-export const UNAVAILABLE_TEXT_VIBRANCY = 0.25;
+/** How much to blend toward deeper red/pink for unselected chip text (0–1). Below 1 the text drops under 4.5:1 contrast. */
+export const UNAVAILABLE_TEXT_VIBRANCY = 1;
 
 /** Deeper pink/red to blend toward for unselected chip text (more saturated). */
 export const UNAVAILABLE_DEEPER_HEX = "#d81b60";
@@ -40,18 +40,21 @@ export function getUnavailableGridBg(): string {
   return `rgba(${r}, ${g}, ${b}, ${UNAVAILABLE_GRID_OPACITY})`;
 }
 
+/** Text on a selected paint chip; dark because white is unreadable on these fills. */
+export const CHIP_TEXT_SELECTED = "text-slate-900";
+
 export const availabilityColors = {
   great: {
     /** Paint chip when selected; input grid cell */
     bg: "bg-emerald-500",
     /** Paint chip when unselected (text on gray) */
-    textUnselected: "text-emerald-600",
+    textUnselected: "text-emerald-700",
     /** View mode single-participant cell fill (RGB for canvas/style) */
     rgb: "rgb(22, 163, 74)",
   },
   ifNeeded: {
     bg: "bg-amber-400",
-    textUnselected: "text-amber-600",
+    textUnselected: "text-amber-700",
     rgb: "rgb(250, 204, 21)",
   },
   unavailable: {
