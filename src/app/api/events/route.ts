@@ -142,7 +142,7 @@ export async function POST(request: NextRequest) {
   };
 
   try {
-    // createEvent refuses to overwrite an existing id (Redis NX), so just retry
+    // createEvent refuses to overwrite an existing id (INSERT ... ON CONFLICT DO NOTHING), so just retry
     // on the (astronomically unlikely) collision.
     for (let attempt = 0; attempt < 5; attempt++) {
       const event: EventWithAvailability = { id: generateShortId(), ...baseEvent };
@@ -163,7 +163,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         error:
-          "Storage unavailable. Add Upstash Redis (Storage) to your Vercel project and set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN.",
+          "Storage unavailable. Set DATABASE_URL to a Postgres database in your Vercel project.",
       },
       { status: 503 }
     );

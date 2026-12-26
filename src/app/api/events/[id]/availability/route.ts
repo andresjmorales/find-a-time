@@ -19,15 +19,9 @@ import {
   MAX_PARTICIPANTS,
 } from "@/lib/eventTime";
 
-function storageErrorResponse(err: unknown) {
-  if (err instanceof Error && err.message === "Could not acquire event lock") {
-    return NextResponse.json(
-      { error: "Too many simultaneous submissions. Please try again." },
-      { status: 503 }
-    );
-  }
+function storageErrorResponse() {
   return NextResponse.json(
-    { error: "Storage unavailable. Configure Upstash Redis for production." },
+    { error: "Storage unavailable. Set DATABASE_URL to a Postgres database for production." },
     { status: 503 }
   );
 }
@@ -166,7 +160,7 @@ export async function POST(
       );
     }
     console.error("Add availability failed:", err);
-    return storageErrorResponse(err);
+    return storageErrorResponse();
   }
 }
 
@@ -211,6 +205,6 @@ export async function DELETE(
     return NextResponse.json(toPublicEvent(updated));
   } catch (err) {
     console.error("Delete availability failed:", err);
-    return storageErrorResponse(err);
+    return storageErrorResponse();
   }
 }

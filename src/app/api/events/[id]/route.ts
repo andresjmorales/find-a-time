@@ -21,7 +21,7 @@ export async function GET(
   } catch (err) {
     console.error("Get event failed:", err);
     return NextResponse.json(
-      { error: "Storage unavailable. Configure Upstash Redis for production." },
+      { error: "Storage unavailable. Set DATABASE_URL to a Postgres database for production." },
       { status: 503 }
     );
   }
