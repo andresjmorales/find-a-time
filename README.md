@@ -20,7 +20,7 @@
   <img src="https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white" alt="React 19">
   <img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Tailwind%20CSS-4-06B6D4?logo=tailwindcss&logoColor=white" alt="Tailwind CSS 4">
-  <img src="https://img.shields.io/badge/Upstash%20Redis-00E9A3?logo=upstash&logoColor=white" alt="Upstash Redis">
+  <img src="https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL">
   <a href="#deploy-on-vercel"><img src="https://img.shields.io/badge/Deploy-Vercel-000000?logo=vercel&logoColor=white" alt="Deploy on Vercel"></a>
   <a href="https://buymeacoffee.com/andresjmorales"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"></a>
 </p>
@@ -65,12 +65,12 @@ A lightweight scheduling poll: pick dates and hours, share the event URL, and re
 - **Results:** group availability grid, top 3 time ranges, optional “hide results until expiration” (enforced server-side: responses aren’t sent to browsers until the poll closes).  
 - **Recent polls:** the home page links back to polls you’ve opened, saved only in your browser.  
 - **Time zones:** respondents see the grid in their own time zone; dates and “+1 day” markers adjust when times cross midnight.  
-- **Storage:** JSON file for local dev; **Upstash Redis** (or Vercel KV) in production. Polls are deleted automatically 90 days after their last date (or expiration date, if later) — see `EVENT_RETENTION_DAYS` in `src/lib/eventTime.ts`.
+- **Storage:** JSON file for local dev; **Postgres** in production. Polls are deleted automatically 90 days after their last date (or expiration date, if later) — see `EVENT_RETENTION_DAYS` in `src/lib/eventTime.ts`. Expired polls stop loading right away, and a daily cron job (`/api/cron/cleanup`, set in `vercel.json`) removes them.
 
 ## Tech stack
 
 - **Next.js 16** (App Router), **React 19**, **TypeScript**, **Tailwind CSS**  
-- **Storage:** `data/events.json` locally; **Upstash Redis** in production (env: `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` or `KV_REST_API_URL` / `KV_REST_API_TOKEN`)
+- **Storage:** `data/events.json` locally; **Postgres** in production (env: `DATABASE_URL`, or `POSTGRES_URL`). Any Postgres host works; the app uses plain SQL through [postgres.js](https://github.com/porsager/postgres) and creates its one table (`events`) on first use.
 
 ## Getting started
 
@@ -92,17 +92,18 @@ These steps work in PowerShell (pwsh), Windows Command Prompt, and common Unix s
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
-**Local dev:** Without Redis env vars, the app uses a local `data/events.json` file so you can run and test without setting up Redis.
+**Local dev:** Without `DATABASE_URL`, the app uses a local `data/events.json` file so you can run and test without setting up a database.
 
 ## Deploy on Vercel
 
-The app needs **persistent storage** in production. Vercel’s serverless environment has no writable disk, so events are stored in **Upstash Redis**.
+The app needs **persistent storage** in production. Vercel’s serverless environment has no writable disk, so events are stored in **Postgres**.
 
 1. Deploy the app to [Vercel](https://vercel.com/new).
-2. In the Vercel project, go to **Storage** (or **Integrations**) and add **Upstash Redis** (create a database if needed).
-3. After you **Connect to Project**, Vercel may set either `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` or `KV_REST_API_URL` / `KV_REST_API_TOKEN`. The app supports both. Redeploy so the new env vars are used.
+2. Create a Postgres database with any provider (for example a free [Neon](https://neon.com) project). If the provider offers a pooled connection string, use that one.
+3. In the Vercel project, add the connection string as `DATABASE_URL` and redeploy. The `events` table is created on the first request.
+4. Optionally set `CRON_SECRET` so only Vercel Cron can call the daily cleanup.
 
-If those env vars are missing, the app will return an error and the UI will show the message from the server (e.g. to configure Upstash Redis).
+If `DATABASE_URL` is missing, the app will return an error and the UI will show the message from the server.
 
 ## Learn more
 
